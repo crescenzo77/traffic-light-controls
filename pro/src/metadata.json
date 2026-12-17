@@ -1,0 +1,17 @@
+{
+  "uuid": "traffic-light-controls-pro@crescenzo77.github.io",
+  "name": "Traffic Light Window Controls Pro",
+  "description": "Upper-left macOS traffic-light window controls across GTK, Flatpak, Firefox, Chrome, Electron (T3 Code, Codex, Discord, VS Code) and Qt apps—with auto-sampled titlebar masking, opposite-corner button erasing, and a non-displacing focused-app menu bar in the top panel.",
+  "url": "https://github.com/crescenzo77/traffic-light-controls/tree/main/pro",
+  "shell-version": [
+    "50",
+    "51"
+  ],
+  "session-modes": [
+    "user",
+    "unlock-dialog"
+  ],
+  "settings-schema": "org.gnome.shell.extensions.traffic-light-controls-pro",
+  "gettext-domain": "traffic-light-controls-pro",
+  "version-name": "1.2-pro"
+}

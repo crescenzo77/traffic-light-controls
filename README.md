@@ -4,6 +4,8 @@ A GNOME Shell extension that puts close, minimize and maximize on the left of wi
 
 It changes only the window buttons. The top bar, clock, dock, indicators, Quick Settings and application menus are left alone.
 
+An experimental, separate extension, **Pro**, lives in [`pro/`](pro/). It adds overlays for apps that draw their own title bars (Chrome, Electron apps), a focused-app menu bar in the top bar and a menu bar on every monitor. It is not on extensions.gnome.org.
+
 ![A libadwaita window with traffic-light controls](docs/screenshot-dark.png)
 
 | | |

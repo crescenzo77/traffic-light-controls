@@ -1,0 +1,230 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<schemalist>
+  <schema id="org.gnome.shell.extensions.traffic-light-controls-pro"
+          path="/org/gnome/shell/extensions/traffic-light-controls-pro/">
+
+    <!-- Placement and native toolkit adapters -->
+    <key name="apply-button-layout" type="b">
+      <default>true</default>
+      <summary>Place window buttons on the left</summary>
+      <description>Sets org.gnome.desktop.wm.preferences button-layout while the extension is enabled and restores the previous value when it is disabled.</description>
+    </key>
+    <key name="button-layout" type="s">
+      <default>'close,minimize,maximize:'</default>
+      <summary>Button layout to apply</summary>
+      <description>Uses the same "left:right" format as org.gnome.desktop.wm.preferences button-layout.</description>
+    </key>
+    <key name="apply-gtk4" type="b">
+      <default>true</default>
+      <summary>Style GTK 4 and libadwaita windows</summary>
+    </key>
+    <key name="apply-gtk3" type="b">
+      <default>true</default>
+      <summary>Style GTK 3 windows</summary>
+    </key>
+    <key name="apply-flatpak" type="b">
+      <default>true</default>
+      <summary>Expose gtk.css read-only to Flatpak apps</summary>
+      <description>Adds xdg-config/gtk-3.0:ro and xdg-config/gtk-4.0:ro to ~/.local/share/flatpak/overrides/global and removes only the entries this extension added on disable.</description>
+    </key>
+    <key name="apply-firefox" type="b">
+      <default>true</default>
+      <summary>Style Firefox natively via userChrome.css</summary>
+      <description>Writes a clearly marked CSS block in Firefox profiles and enables toolkit.legacyUserProfileCustomizations.stylesheets in a managed user.js block. Both are removed on disable.</description>
+    </key>
+
+    <!-- Appearance (shared by native CSS and compositor overlays) -->
+    <key name="diameter" type="i">
+      <range min="12" max="16"/>
+      <default>14</default>
+      <summary>Circle diameter in logical pixels</summary>
+    </key>
+    <key name="spacing" type="i">
+      <range min="6" max="10"/>
+      <default>8</default>
+      <summary>Gap between circles in logical pixels</summary>
+    </key>
+    <key name="symbols" type="s">
+      <choices>
+        <choice value="hover"/>
+        <choice value="always"/>
+      </choices>
+      <default>'hover'</default>
+      <summary>When to show the close, minimize and maximize symbols</summary>
+      <description>"hover" shows them while the pointer is over the buttons or a button has keyboard focus. High contrast mode always shows them.</description>
+    </key>
+    <key name="maximize-glyph" type="s">
+      <choices>
+        <choice value="arrows"/>
+        <choice value="plus"/>
+      </choices>
+      <default>'arrows'</default>
+      <summary>Maximize symbol style for compositor overlays</summary>
+      <description>"arrows" draws modern macOS diagonal resize arrows; "plus" draws a classic plus sign.</description>
+    </key>
+    <key name="close-color" type="s">
+      <default>'#FF5F57'</default>
+      <summary>Close button colour (#RRGGBB)</summary>
+    </key>
+    <key name="minimize-color" type="s">
+      <default>'#FEBC2E'</default>
+      <summary>Minimize button colour (#RRGGBB)</summary>
+    </key>
+    <key name="maximize-color" type="s">
+      <default>'#28C840'</default>
+      <summary>Maximize button colour (#RRGGBB)</summary>
+    </key>
+
+    <!-- Pro Compositor Overwrite Engine -->
+    <key name="overlay-enabled" type="b">
+      <default>true</default>
+      <summary>Enable compositor traffic-light overlays for non-GTK apps</summary>
+      <description>Draws z-ordered, interactive traffic-light controls directly in GNOME Shell over windows whose toolkit ignores gtk.css (Chrome, Electron apps such as T3 Code, Codex and Discord, Qt apps, Snap apps, etc.).</description>
+    </key>
+    <key name="overlay-mode" type="s">
+      <choices>
+        <choice value="auto"/>
+        <choice value="allowlist"/>
+        <choice value="all"/>
+      </choices>
+      <default>'auto'</default>
+      <summary>Which windows receive compositor overlays</summary>
+      <description>"auto" targets non-GTK/custom-CSD windows; "allowlist" targets only apps enabled in custom rules; "all" targets all normal windows unless disabled in rules.</description>
+    </key>
+    <key name="overlay-mask-mode" type="s">
+      <choices>
+        <choice value="auto"/>
+        <choice value="pill"/>
+        <choice value="custom"/>
+        <choice value="transparent"/>
+      </choices>
+      <default>'auto'</default>
+      <summary>Default backdrop used to overwrite underlying app buttons</summary>
+      <description>"auto" samples the window's titlebar color for a seamless cover; "pill" draws an adaptive capsule; "custom" uses overlay-mask-color; "transparent" draws circles with no backdrop.</description>
+    </key>
+    <key name="overlay-mask-color" type="s">
+      <default>'#202124'</default>
+      <summary>Custom backdrop colour (#RRGGBB) when mask mode is "custom"</summary>
+    </key>
+    <key name="overlay-corner" type="s">
+      <choices>
+        <choice value="auto"/>
+        <choice value="left"/>
+        <choice value="right"/>
+      </choices>
+      <default>'auto'</default>
+      <summary>Default corner for apps without a specific preset</summary>
+    </key>
+    <key name="overlay-offset-x" type="i">
+      <range min="0" max="64"/>
+      <default>6</default>
+      <summary>Default horizontal inset from the window edge</summary>
+    </key>
+    <key name="overlay-offset-y" type="i">
+      <range min="0" max="48"/>
+      <default>4</default>
+      <summary>Default vertical inset from the top edge</summary>
+    </key>
+    <key name="overlay-cover-width" type="i">
+      <range min="64" max="200"/>
+      <default>104</default>
+      <summary>Default horizontal width covered over underlying window buttons</summary>
+    </key>
+    <key name="overlay-cover-height" type="i">
+      <range min="20" max="52"/>
+      <default>30</default>
+      <summary>Default vertical height covered over underlying window buttons</summary>
+    </key>
+    <key name="overlay-erase-opposite" type="b">
+      <default>false</default>
+      <summary>Erase old window buttons on the opposite top corner by default</summary>
+      <description>Places a second auto-matched cover patch over the opposite top corner (e.g. top-right) to hide native buttons in apps like Electron/T3 Code/Codex that ignore button-layout.</description>
+    </key>
+    <key name="overlay-erase-width" type="i">
+      <range min="60" max="240"/>
+      <default>144</default>
+      <summary>Default width of the opposite-corner button eraser patch (px)</summary>
+    </key>
+    <key name="overlay-erase-height" type="i">
+      <range min="20" max="56"/>
+      <default>36</default>
+      <summary>Default height of the opposite-corner button eraser patch (px)</summary>
+    </key>
+    <key name="overlay-app-rules" type="s">
+      <default>'{}'</default>
+      <summary>Per-application overlay rules (JSON map keyed by lowercase wm_class)</summary>
+      <description>Stores per-app overrides such as mode (auto/force/off), corner, offsetX, offsetY, coverWidth, coverHeight, maskMode and maskColor.</description>
+    </key>
+
+    <!-- Focused-App Top-Panel Menu Bar -->
+    <key name="appmenu-enabled" type="b">
+      <default>true</default>
+      <summary>Show focused-app menu bar in the top panel</summary>
+      <description>Adds a single self-contained item between the workspace indicator and centered clock. Automatically collapses or hides before displacing any panel element.</description>
+    </key>
+    <key name="appmenu-show-window-menu" type="b">
+      <default>true</default>
+      <summary>Include genuine Window menu</summary>
+      <description>Provides real window management commands (Minimize, Maximize, Tile, Fullscreen, Always on Top, open window switcher) for the focused app.</description>
+    </key>
+    <key name="appmenu-dbus-registrar" type="b">
+      <default>true</default>
+      <summary>Receive Canonical DBusMenu exports (Qt, Electron, GTK 3)</summary>
+      <description>Registers com.canonical.AppMenu.Registrar when unclaimed so apps exporting DBusMenu show their live menu tree in the top panel.</description>
+    </key>
+    <key name="appmenu-gtk-actions" type="b">
+      <default>true</default>
+      <summary>Expose real GTK 4 / libadwaita actions (org.gtk.Actions)</summary>
+      <description>Reads real exported app.* and win.* GActions for modern GTK apps that do not export a legacy menubar.</description>
+    </key>
+    <key name="appmenu-shortcut-profiles" type="b">
+      <default>true</default>
+      <summary>Enable labeled shortcut profiles when an app exports no menu</summary>
+      <description>Provides clearly labeled, verified keyboard-shortcut menus for Chrome, T3 Code, Codex, VS Code, Firefox, Discord and terminals when no D-Bus menu export is available.</description>
+    </key>
+    <key name="appmenu-compact-only" type="b">
+      <default>false</default>
+      <summary>Always collapse top-panel menu to a single App Menu button</summary>
+    </key>
+    <key name="appmenu-all-monitors" type="b">
+      <default>true</default>
+      <summary>Show the menu bar on every monitor</summary>
+      <description>Adds a top bar with the focused app's menus and a clock to each non-primary monitor, as macOS does with extended displays. Bars on monitors without the focused window are dimmed.</description>
+    </key>
+
+    <!-- Internal state used to undo changes and sync window picker with Prefs -->
+    <key name="saved-button-layout-valid" type="b">
+      <default>false</default>
+      <summary>Internal: a previous button layout is saved</summary>
+    </key>
+    <key name="saved-button-layout" type="s">
+      <default>''</default>
+      <summary>Internal: button layout to restore</summary>
+    </key>
+    <key name="applied-button-layout" type="s">
+      <default>''</default>
+      <summary>Internal: button layout this extension last wrote</summary>
+    </key>
+    <key name="created-css-files" type="as">
+      <default>[]</default>
+      <summary>Internal: files this extension created (deleted only if empty on disable)</summary>
+    </key>
+    <key name="added-flatpak-overrides" type="as">
+      <default>[]</default>
+      <summary>Internal: Flatpak filesystem tokens added by this extension</summary>
+    </key>
+    <key name="created-flatpak-override-file" type="b">
+      <default>false</default>
+      <summary>Internal: whether this extension created ~/.local/share/flatpak/overrides/global</summary>
+    </key>
+    <key name="managed-firefox-files" type="as">
+      <default>[]</default>
+      <summary>Internal: Firefox profile files managed by this extension</summary>
+    </key>
+    <key name="detected-windows" type="s">
+      <default>'[]'</default>
+      <summary>Internal: snapshot of currently open apps for the preferences picker</summary>
+    </key>
+  </schema>
+</schemalist>

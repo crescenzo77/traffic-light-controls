@@ -1,0 +1,67 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+
+/* Compositor traffic-light overlays */
+.tlc-pro-overlay {
+    spacing: 0px;
+    transition-duration: 120ms;
+}
+
+.tlc-pro-overlay-pill-dark {
+    background-color: rgba(30, 30, 34, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 999px;
+}
+
+.tlc-pro-overlay-pill-light {
+    background-color: rgba(242, 242, 246, 0.95);
+    border: 1px solid rgba(0, 0, 0, 0.12);
+    border-radius: 999px;
+}
+
+.tlc-pro-btn {
+    padding: 0px;
+    margin: 0px;
+    border: none;
+    background-color: transparent;
+    box-shadow: none;
+}
+
+.tlc-pro-btn:focus {
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.35);
+    border-radius: 999px;
+}
+
+/* Self-contained top-panel focused-app menu bar (never styles other panel items) */
+.tlc-pro-menubar {
+    spacing: 2px;
+    margin-left: 4px;
+}
+
+.tlc-pro-menubar-btn {
+    padding: 0px 9px;
+    margin: 2px 0px;
+    border-radius: 999px;
+    color: inherit;
+    font-weight: 400;
+}
+
+.tlc-pro-menubar-btn:hover,
+.tlc-pro-menubar-btn:focus,
+.tlc-pro-menubar-btn.tlc-pro-menubar-open {
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+.tlc-pro-menubar-app {
+    font-weight: 700;
+}
+
+.tlc-pro-menu-accel {
+    color: rgba(255, 255, 255, 0.55);
+    font-size: 0.9em;
+    margin-left: 18px;
+}
+
+.tlc-pro-menu-source {
+    font-size: 0.85em;
+    opacity: 0.6;
+}
