@@ -4,6 +4,28 @@ A multi-layer GNOME Shell extension (GNOME 50 & 51) that brings macOS-style red,
 
 Every change made by the extension is tracked and cleanly undone when disabled.
 
+![Traffic lights on a focused window, with the app's File menu open from the macOS-style top bar](docs/pro-menu-open.png)
+
+## Screenshots
+
+**Traffic lights.** Red, yellow and green on the focused window; grey on the others.
+
+| Focused window | Unfocused window |
+|---|---|
+| ![Red, yellow and green window buttons](docs/pro-traffic-lights-active.png) | ![Grey window buttons on an unfocused window](docs/pro-traffic-lights-inactive.png) |
+
+**macOS-style top bar.** The focused app's name and menus (File, Edit, View, Help, Window) sit in the top bar next to Activities, read from the menus the app exports. With a second monitor, each one gets its own bar with the same menus and a clock. The bar on the monitor with the focused window is bright; the others are dimmed.
+
+Notes focused on the left (primary) monitor:
+
+![Two monitors, each with a top bar showing the Notes menus; the right bar is dimmed](docs/pro-two-monitors.png)
+
+Sketch focused on the right monitor: both bars switch to Sketch's menus, and the menus on the left bar dim:
+
+![Two monitors, each with a top bar showing the Sketch menus; the left bar is dimmed](docs/pro-two-monitors-focus-moved.png)
+
+The screenshots come from a headless GNOME Shell with two demo apps; `scripts/screenshots.sh` regenerates them.
+
 ## Status
 
 Pro is a separate, experimental extension with its own ID (`traffic-light-controls-pro@crescenzo77.github.io`). It is **not** on extensions.gnome.org; the published extension is the standard one in the [repository root](../), which changes only the window buttons. Don't run both at once.

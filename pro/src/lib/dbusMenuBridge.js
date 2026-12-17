@@ -395,6 +395,53 @@ function readGioMenuModel(model, actionsByName, depth = 0, counter = {n: 0}) {
 }
 
 /**
+ * A Gio.DBusMenuModel has no items until something subscribes to it: it asks
+ * the app for its contents only once a handler is connected, and every
+ * submenu and section is a separate model that loads on its own. Subscribes
+ * to the whole tree and waits for each part, up to `timeoutMs` per level.
+ * The handlers are pushed onto `handles`; disconnect them once read.
+ *
+ * @param {object} model Gio.MenuModel
+ * @param {Array} handles receives [model, handlerId] pairs
+ * @param {number} timeoutMs
+ * @param {number} depth
+ * @returns {Promise<void>}
+ */
+export async function loadMenuModel(model, handles, timeoutMs = 500, depth = 0) {
+    if (!model || depth > MAX_MENU_DEPTH)
+        return;
+    await new Promise(resolve => {
+        let timer = 0;
+        const finish = () => {
+            if (timer) {
+                GLib.source_remove(timer);
+                timer = 0;
+            }
+            resolve();
+        };
+        handles.push([model, model.connect('items-changed', finish)]);
+        if (model.get_n_items() > 0) {
+            finish();
+            return;
+        }
+        timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeoutMs, () => {
+            timer = 0;
+            resolve();
+            return GLib.SOURCE_REMOVE;
+        });
+    });
+    const children = [];
+    for (let i = 0; i < model.get_n_items(); i++) {
+        for (const link of [Gio.MENU_LINK_SECTION, Gio.MENU_LINK_SUBMENU]) {
+            const child = model.get_item_link(i, link);
+            if (child)
+                children.push(loadMenuModel(child, handles, timeoutMs, depth + 1));
+        }
+    }
+    await Promise.all(children);
+}
+
+/**
  * Inspects a GTK / GApplication Meta.Window for real exported org.gtk.Menus
  * (menubar / appmenu) or real exported org.gtk.Actions (app.* / win.*).
  *
@@ -421,15 +468,19 @@ export async function fetchGtkWindowMenus(metaWindow, {includeGtkActions = true}
 
     // 1. Real exported GMenuModel menubar / appmenu
     if (menubarPath || appMenuPath) {
+        // Keep the models subscribed until they are read.
+        const handles = [];
         try {
             const menus = [];
             let appItems = [];
             if (appMenuPath) {
                 const appModel = Gio.DBusMenuModel.get(Gio.DBus.session, busName, appMenuPath);
+                await loadMenuModel(appModel, handles);
                 appItems = readGioMenuModel(appModel, byName);
             }
             if (menubarPath) {
                 const barModel = Gio.DBusMenuModel.get(Gio.DBus.session, busName, menubarPath);
+                await loadMenuModel(barModel, handles);
                 const top = readGioMenuModel(barModel, byName);
                 for (const entry of top) {
                     if (entry.kind === 'submenu' && entry.items?.length > 0)
@@ -448,6 +499,9 @@ export async function fetchGtkWindowMenus(metaWindow, {includeGtkActions = true}
             }
         } catch {
             // Fall through to org.gtk.Actions
+        } finally {
+            for (const [model, id] of handles)
+                model.disconnect(id);
         }
     }
 

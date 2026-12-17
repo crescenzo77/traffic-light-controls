@@ -70,6 +70,7 @@ work1() { js 'const w = Main.layoutManager.getWorkAreaForMonitor(1); [w.x, w.y, 
 bar1() { js "const b = ${bars}[0]; [b.x, b.y, b.width, b.height].join()"; }
 panelh() { js 'Main.panel.height'; }
 # Menu buttons in the second monitor's bar (its first child is the menu strip).
+menutitles() { amb '_views[0].entries.map(e => e.btn.label ?? e.btn.get_child().text).join("/")'; }
 bar1menus() { js "${bars}[0].get_first_child().get_n_children()"; }
 bar1opacity() { js "${bars}[0].opacity"; }
 amb() { js "Main.extensionManager.lookup(\"$TLC_UUID\").stateObj._appMenuBar.$1"; }
@@ -106,15 +107,27 @@ for sock in "$XDG_RUNTIME_DIR"/wayland-*; do
     [ -S "$sock" ] && { wl=$sock; break; }
 done
 if [ -n "$wl" ]; then
+    # A GTK app with an exported menu bar (org.gtk.Menus), whose submenus
+    # only load once subscribed to.
     WAYLAND_DISPLAY=$(basename "$wl") gjs -c '
         imports.gi.versions.Gtk = "4.0";
-        const {Gtk, GLib} = imports.gi;
-        Gtk.init();
-        const w = new Gtk.Window({title: "MM_CLIENT", default_width: 500, default_height: 300});
-        w.present();
-        const loop = new GLib.MainLoop(null, false);
-        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 60000, () => { loop.quit(); return GLib.SOURCE_REMOVE; });
-        loop.run();
+        const {Gio, GLib, Gtk} = imports.gi;
+        const app = new Gtk.Application({application_id: "org.example.MMClient"});
+        app.connect("startup", () => {
+            const bar = new Gio.Menu();
+            for (const title of ["Alpha", "Beta"]) {
+                const menu = new Gio.Menu();
+                menu.append(`${title} item`, "app.noop");
+                bar.append_submenu(title, menu);
+            }
+            app.add_action(new Gio.SimpleAction({name: "noop"}));
+            app.set_menubar(bar);
+        });
+        app.connect("activate", () => {
+            new Gtk.ApplicationWindow({application: app, title: "MM_CLIENT", default_width: 500, default_height: 300}).present();
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 60000, () => { app.quit(); return GLib.SOURCE_REMOVE; });
+        });
+        app.run([]);
     ' >/dev/null 2>&1 &
     client=$!
     check 'wait_for "[ \"\$(js \"global.display.focus_window?.get_title()\")\" = MM_CLIENT ]"' "test window has focus"
@@ -125,6 +138,7 @@ if [ -n "$wl" ]; then
     check 'wait_for "[ \"\$(bar1menus)\" -gt 0 ]"' \
         "second monitor's bar shows the focused app's menus ($(bar1menus) buttons)"
     check 'wait_for "[ \"\$(bar1opacity)\" -lt 255 ]"' "second monitor's bar is dimmed ($(bar1opacity))"
+    check 'wait_for "menutitles | grep -q /Alpha/Beta/"' "the app's exported menu bar is shown ($(menutitles))"
 
     # An open menu stays open when the bars are laid out again, e.g. after the
     # clock changes width.
