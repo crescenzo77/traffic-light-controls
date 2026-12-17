@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<schemalist>
+  <schema id="org.gnome.shell.extensions.traffic-light-controls"
+          path="/org/gnome/shell/extensions/traffic-light-controls/">
+
+    <key name="apply-button-layout" type="b">
+      <default>true</default>
+      <summary>Place window buttons on the left</summary>
+      <description>Sets org.gnome.desktop.wm.preferences button-layout while the extension is enabled and restores the previous value when it is disabled.</description>
+    </key>
+    <key name="button-layout" type="s">
+      <default>'close,minimize,maximize:'</default>
+      <summary>Button layout to apply</summary>
+      <description>Uses the same "left:right" format as org.gnome.desktop.wm.preferences button-layout.</description>
+    </key>
+    <key name="apply-gtk4" type="b">
+      <default>true</default>
+      <summary>Style GTK 4 and libadwaita windows</summary>
+    </key>
+    <key name="apply-gtk3" type="b">
+      <default>true</default>
+      <summary>Style GTK 3 windows</summary>
+    </key>
+
+    <key name="diameter" type="i">
+      <range min="12" max="16"/>
+      <default>14</default>
+      <summary>Circle diameter in logical pixels</summary>
+    </key>
+    <key name="spacing" type="i">
+      <range min="6" max="10"/>
+      <default>8</default>
+      <summary>Gap between circles in logical pixels</summary>
+    </key>
+    <key name="symbols" type="s">
+      <choices>
+        <choice value="hover"/>
+        <choice value="always"/>
+      </choices>
+      <default>'hover'</default>
+      <summary>When to show the close, minimize and maximize symbols</summary>
+      <description>"hover" shows them while the pointer is over the buttons or a button has keyboard focus. High contrast mode always shows them.</description>
+    </key>
+    <key name="close-color" type="s">
+      <default>'#FF5F57'</default>
+      <summary>Close button colour (#RRGGBB)</summary>
+    </key>
+    <key name="minimize-color" type="s">
+      <default>'#FEBC2E'</default>
+      <summary>Minimize button colour (#RRGGBB)</summary>
+    </key>
+    <key name="maximize-color" type="s">
+      <default>'#28C840'</default>
+      <summary>Maximize button colour (#RRGGBB)</summary>
+    </key>
+
+    <!-- Internal state used to undo changes. Not shown in preferences. -->
+    <key name="saved-button-layout-valid" type="b">
+      <default>false</default>
+      <summary>Internal: a previous button layout is saved</summary>
+    </key>
+    <key name="saved-button-layout" type="s">
+      <default>''</default>
+      <summary>Internal: button layout to restore</summary>
+    </key>
+    <key name="applied-button-layout" type="s">
+      <default>''</default>
+      <summary>Internal: button layout this extension last wrote</summary>
+    </key>
+    <key name="created-css-files" type="as">
+      <default>[]</default>
+      <summary>Internal: gtk.css files this extension created</summary>
+      <description>Only these files are deleted when they become empty.</description>
+    </key>
+  </schema>
+</schemalist>

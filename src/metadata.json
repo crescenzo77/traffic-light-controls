@@ -1,0 +1,17 @@
+{
+  "uuid": "traffic-light-controls@crescenzo77.github.io",
+  "name": "Traffic Light Window Controls",
+  "description": "Places close, minimize and maximize on the left of window title bars and draws them as red, yellow and green circles. Styles GTK 4, libadwaita and GTK 3 windows through a marked block in your gtk.css files, which is removed again when the extension is disabled. Open apps pick up the new look after they restart. Apps that draw their own title bars, such as Chrome and Electron apps, keep their own buttons. The top bar is not changed.",
+  "url": "https://github.com/crescenzo77/traffic-light-controls",
+  "shell-version": [
+    "50",
+    "51"
+  ],
+  "session-modes": [
+    "user",
+    "unlock-dialog"
+  ],
+  "settings-schema": "org.gnome.shell.extensions.traffic-light-controls",
+  "gettext-domain": "traffic-light-controls",
+  "version-name": "1.0"
+}
