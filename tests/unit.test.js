@@ -4,7 +4,7 @@
 import {assert, assertEqual, run, test} from './harness.js';
 import {
     BLOCK_BEGIN, BLOCK_END, DEFAULTS, buildGtk3Css, buildGtk4Css, darken,
-    normalizeOptions, removeBlock, upsertBlock,
+    normalizeOptions, prefersReducedMotion, removeBlock, upsertBlock,
 } from '../src/lib/css.js';
 import {DEFAULT_LAYOUT, isValidLayout, planApply, planRestore} from '../src/lib/layout.js';
 
@@ -63,6 +63,14 @@ test('reduced motion removes transitions', () => {
     assert(buildGtk4Css({reducedMotion: true}).includes('transition: none'));
     assert(buildGtk4Css({}).includes('transition: background-color 120ms'));
     assert(!buildGtk3Css({}).includes('transition'), 'GTK 3 gradients do not animate');
+});
+
+test('reduced-motion enum is read correctly', () => {
+    assert(prefersReducedMotion('reduce'));
+    assert(!prefersReducedMotion('no-preference'));
+    assert(prefersReducedMotion(true));
+    assert(!prefersReducedMotion(false));
+    assert(!prefersReducedMotion(undefined));
 });
 
 test('block is appended after user content and removed exactly', () => {

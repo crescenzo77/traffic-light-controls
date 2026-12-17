@@ -95,6 +95,10 @@ check 'extget created-css-files | grep -q gtk-4.0 && ! extget created-css-files 
 
 ext set org.gnome.shell.extensions.traffic-light-controls close-color '#AA0000'
 check 'wait_for "grep -q \"#AA0000\" \"$gtk4\""' "colour change reaches gtk.css"
+check 'grep -q "transition: background-color" "$gtk4"' "transitions on by default"
+gsettings set org.gnome.desktop.a11y.interface reduced-motion reduce
+check 'wait_for "! grep -q \"transition: background-color\" \"$gtk4\""' "reduced motion removes transitions"
+gsettings reset org.gnome.desktop.a11y.interface reduced-motion
 
 gnome-extensions disable "$TLC_UUID"
 wait_for '[ ! -f "$gtk4" ]' || true
@@ -110,7 +114,8 @@ gnome-extensions disable "$TLC_UUID"
 sleep 1
 check '[ "$(layout)" = ":close" ]' "a layout the user changed while enabled is kept ($(layout))"
 
-errors=$(grep -iE "traffic-light|JS ERROR|JS WARNING" "$TLC_WORK/shell.log" || true)
+# Also catch GLib criticals, e.g. reading a settings key with the wrong type.
+errors=$(grep -iE "traffic-light|JS ERROR|JS WARNING|g_variant_|g_settings_|GLib-GIO-CRITICAL" "$TLC_WORK/shell.log" || true)
 check '[ -z "$errors" ]' "no extension errors or warnings in the shell log"
 [ -n "$errors" ] && printf '%s\n' "$errors" | head -20
 

@@ -18,7 +18,7 @@ import GLib from 'gi://GLib';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-import {buildGtk3Css, buildGtk4Css} from './lib/css.js';
+import {buildGtk3Css, buildGtk4Css, prefersReducedMotion} from './lib/css.js';
 import {applyBlock, clearBlock, gtkCssPath} from './lib/cssFiles.js';
 import {DEFAULT_LAYOUT, isValidLayout, planApply, planRestore} from './lib/layout.js';
 
@@ -186,7 +186,8 @@ export default class TrafficLightControlsExtension extends Extension {
             maximizeColor: s.get_string('maximize-color'),
             highContrast: this._a11ySettings?.get_boolean('high-contrast') ?? false,
             reducedMotion: this._a11ySettings?.settings_schema.has_key('reduced-motion')
-                ? this._a11ySettings.get_boolean('reduced-motion') : false,
+                ? prefersReducedMotion(this._a11ySettings.get_value('reduced-motion').recursiveUnpack())
+                : false,
         };
         const wanted = TOOLKITS.map(({version, key, build}) => ({
             path: gtkCssPath(version),

@@ -13,5 +13,5 @@
   ],
   "settings-schema": "org.gnome.shell.extensions.traffic-light-controls",
   "gettext-domain": "traffic-light-controls",
-  "version-name": "1.0"
+  "version-name": "1.0.1"
 }

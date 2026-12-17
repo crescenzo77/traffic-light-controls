@@ -76,6 +76,17 @@ export function normalizeOptions(raw = {}) {
 }
 
 /**
+ * Reads org.gnome.desktop.a11y.interface reduced-motion. The key is an enum
+ * ('no-preference' or 'reduce'); a plain boolean is accepted too.
+ *
+ * @param {*} value the key's unpacked value
+ * @returns {boolean} true when the user asked for less motion
+ */
+export function prefersReducedMotion(value) {
+    return value === true || value === 'reduce';
+}
+
+/**
  * Darkens a #RRGGBB colour for the pressed state.
  *
  * @param {string} hex colour
