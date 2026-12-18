@@ -7,6 +7,7 @@
 #   - GTK 4, GTK 3, Flatpak overrides and Firefox userChrome.css sync
 #   - Live Wayland non-GTK window gets a compositor overlay, appears in
 #     detected-windows as overlaid, and survives live settings/rule edits
+#   - Entering the unlock-dialog session mode restores managed configuration
 #   - Disable tears down overlays, restores button-layout, deletes created files,
 #     and leaves pre-existing user files byte-identical
 #   - Zero JS errors or warnings in GNOME Shell logs
@@ -177,6 +178,26 @@ fi
 ext set org.gnome.shell.extensions.traffic-light-controls-pro close-color '#AA0000'
 check 'wait_for "grep -q \"#AA0000\" \"$gtk4\" && grep -q \"#AA0000\" \"$ff_css\""' \
     "colour change reaches GTK 4 and Firefox stylesheets"
+
+# Exercise Shell's extension lifecycle without locking the host desktop.
+shell_eval() {
+    gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+        --method org.gnome.Shell.Eval "$1"
+}
+appmenu_registered() {
+    gdbus call --session --dest com.canonical.AppMenu.Registrar \
+        --object-path /com/canonical/AppMenu/Registrar \
+        --method com.canonical.AppMenu.Registrar.GetMenus >/dev/null 2>&1
+}
+initial_mode=$(shell_eval 'Main.sessionMode.currentMode')
+check 'shell_eval "Main.sessionMode.pushMode(\"unlock-dialog\"); Main.sessionMode.currentMode === \"unlock-dialog\"" | grep -q "true, .true"' \
+    "entered unlock-dialog session mode"
+check 'wait_for "[ ! -e \"$gtk4\" ] && [ ! -e \"$ff_css\" ] && cmp -s \"$fp\" \"$TLC_WORK/original-flatpak.global\"" && [ "$(layout)" = "appmenu:close" ] && ! appmenu_registered' \
+    "session mode removes managed changes and releases the menu registrar"
+check '[ "$(shell_eval "Main.sessionMode.popMode(\"unlock-dialog\"); Main.sessionMode.currentMode")" = "$initial_mode" ]' \
+    "returned to the original desktop session mode"
+check 'wait_for "grep -qs \"#AA0000\" \"$gtk4\" && grep -qs \"#AA0000\" \"$ff_css\" && grep -q \"xdg-config/gtk-4.0:ro\" \"$fp\" && appmenu_registered" && [ "$(layout)" = "close,minimize,maximize:" ]' \
+    "user session reapplies controls, preferences and the menu registrar"
 
 # Disable and verify complete clean teardown & restoration.
 gnome-extensions disable "$TLC_UUID"

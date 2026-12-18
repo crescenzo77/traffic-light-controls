@@ -1,6 +1,6 @@
 # Traffic Light Window Controls Pro
 
-Pro version **1.2.2** is an experimental extension for GNOME Shell 50 and 51. It adds overlays for applications that draw their own window controls, optional Firefox and Flatpak integration, and a focused-app menu on each monitor. Coverage depends on the application and its theme.
+Pro version **1.2.3** is an experimental extension for GNOME Shell 50 and 51. It adds overlays for applications that draw their own window controls, optional Firefox and Flatpak integration, and a focused-app menu on each monitor. Coverage depends on the application and its theme.
 
 ![Traffic lights on a focused window, with the app's File menu open from the macOS-style top bar](docs/pro-menu-open.png)
 
@@ -26,7 +26,7 @@ The screenshots come from a headless GNOME Shell with two demo apps; `scripts/sc
 
 ## Status and compatibility
 
-Pro has its own UUID and is distributed separately from [Standard](../). Pro is not on extensions.gnome.org. Standard has GitHub releases and its earlier submission was reported pending review. Run only one edition at a time. Both use the GNOME button layout and GTK stylesheets.
+Pro has its own UUID and is distributed separately from [Standard](../). Run only one edition at a time. Both use the GNOME button layout and GTK stylesheets.
 
 ## What changes
 
@@ -66,6 +66,13 @@ gnome-extensions prefs traffic-light-controls-pro@crescenzo77.github.io
 ## Removing Pro
 
 Run `gnome-extensions disable traffic-light-controls-pro@crescenzo77.github.io`. Wait for the GTK and optional browser blocks and added Flatpak entries to disappear before logging out or uninstalling. Cleanup is asynchronous. It skips symlinks, invalid UTF-8, malformed blocks and other unsafe targets and logs the path. A failure in one file leaves the others eligible for cleanup. Correct the problem and enable and disable again to retry. Avoid simultaneous saves in another editor. Restore any previous Firefox preference as described above.
+
+## GNOME Extensions review
+
+- The extension runs during the regular desktop session. On lock it removes its overlays and menu widgets and restores managed configuration. On unlock it reapplies the user's settings.
+- The optional Firefox and Flatpak adapters are off by default. The Firefox adapter writes a marked stylesheet block and requires the user's Firefox opt-in. The Flatpak adapter grants all Flatpaks read-only access to the selected GTK configuration directories and tracks only the permissions it adds.
+- Title-bar color sampling runs locally and keeps only the sampled color. Menus use local session D-Bus. Optional shortcut profiles send input only after the extension's menu closes, while the same application window is focused.
+- The submission ZIP contains the runtime JavaScript, stylesheet, metadata and GSettings schema. The extension uses no subprocesses or remote services.
 
 ## Tests
 

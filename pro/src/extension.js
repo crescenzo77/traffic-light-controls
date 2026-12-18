@@ -3,7 +3,7 @@
 // Traffic Light Window Controls Pro
 //
 // Combines four reversible layers so traffic-light window controls work across
-// every desktop toolkit on GNOME 50/51:
+// multiple desktop toolkits on GNOME Shell:
 //   1. Native GTK 4 / libadwaita + GTK 3 managed blocks in gtk.css (covers
 //      GNOME apps and XWayland SSD frames via mutter-x11-frames).
 //   2. Optional read-only Flatpak override for xdg-config/gtk-{3.0,4.0}:ro.
@@ -164,8 +164,6 @@ export default class TrafficLightControlsProExtension extends Extension {
         });
     }
 
-    // Runs in unlock-dialog session mode too so screen locks do not move
-    // window buttons back and rewrite config files twice per lock.
     disable() {
         this._lifetime.active = false;
         if (this._styleTimeoutId) {
