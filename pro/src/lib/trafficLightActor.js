@@ -4,6 +4,7 @@
 // window action / quick-tune PopupMenu for a single overlaid Meta.Window.
 
 import Clutter from 'gi://Clutter';
+import GLib from 'gi://GLib';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -121,6 +122,7 @@ export class TrafficLightOverlay {
         this._destroyed = false;
         this._menu = null;
         this._menuManager = null;
+        this._closeId = 0;
 
         this.actor = new St.BoxLayout({
             style_class: 'tlc-pro-overlay',
@@ -424,7 +426,9 @@ export class TrafficLightOverlay {
         const cr = area.get_context();
         try {
             const [w, h] = area.get_surface_size();
-            const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor || 1;
+            // DrawingArea and Cairo share logical units. Clutter applies the
+            // view's resource scale when it allocates the backing surface.
+            const scale = Math.min(1, w / this._style.diameter, h / this._style.diameter);
             const cx = w / 2;
             const cy = h / 2;
             const radius = (this._style.diameter * scale) / 2;
@@ -626,17 +630,27 @@ export class TrafficLightOverlay {
         menu.addAction('Traffic Light Pro Settings…', () =>
             this._callbacks.onOpenPrefs?.());
 
-        menu.connect('open-state-changed', (_m, open) => {
-            if (!open)
+        menu.connect('menu-closed', () => {
+            if (this._menu !== menu || this._closeId)
+                return;
+            this._closeId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                this._closeId = 0;
                 this._closeMenu();
+                return GLib.SOURCE_REMOVE;
+            });
         });
-        menu.open(true);
+        menu.open();
     }
 
     _closeMenu() {
+        if (this._closeId) {
+            GLib.source_remove(this._closeId);
+            this._closeId = 0;
+        }
         if (this._menu) {
             const menu = this._menu;
             this._menu = null;
+            this._menuManager.removeMenu(menu);
             this._menuManager = null;
             menu.destroy();
         }

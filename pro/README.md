@@ -1,8 +1,6 @@
 # Traffic Light Window Controls Pro
 
-A multi-layer GNOME Shell extension (GNOME 50 & 51) that brings macOS-style red, yellow, and green window controls to **all** desktop applications — including apps whose toolkits ignore `gtk.css`, such as **Google Chrome (apt & Flatpak)**, **T3 Code**, **Codex / ChatGPT**, **VS Code**, **Discord**, **Element**, **Todoist**, **Qt Wayland (`QAdwaitaDecorations`)**, **Firefox**, and **Flatpak/Snap apps**.
-
-Every change made by the extension is tracked and cleanly undone when disabled.
+Pro version **1.2.2** is an experimental extension for GNOME Shell 50 and 51. It adds overlays for applications that draw their own window controls, optional Firefox and Flatpak integration, and a focused-app menu on each monitor. Coverage depends on the application and its theme.
 
 ![Traffic lights on a focused window, with the app's File menu open from the macOS-style top bar](docs/pro-menu-open.png)
 
@@ -26,47 +24,35 @@ Sketch focused on the right monitor: both bars switch to Sketch's menus, and the
 
 The screenshots come from a headless GNOME Shell with two demo apps; `scripts/screenshots.sh` regenerates them.
 
-## Status
+## Status and compatibility
 
-Pro is a separate, experimental extension with its own ID (`traffic-light-controls-pro@crescenzo77.github.io`). It is **not** on extensions.gnome.org; the published extension is the standard one in the [repository root](../), which changes only the window buttons. Don't run both at once.
+Pro has its own UUID and is distributed separately from [Standard](../). Pro is not on extensions.gnome.org. Standard has GitHub releases and its earlier submission was reported pending review. Run only one edition at a time. Both use the GNOME button layout and GTK stylesheets.
 
-Known issues:
+## What changes
 
-- Firefox installed as a Flatpak keeps its profiles in `~/.var/app/org.mozilla.firefox/config/mozilla/firefox`, which Pro doesn't search yet, so it isn't styled.
-- The `user.js` preference Pro sets for Firefox stays set after Pro is disabled (Firefox copies it into `prefs.js`).
-- The Flatpak and Firefox adapters are on by default; they should be opt-in.
-- The open-window list for the calibrator (`detected-windows`) is stored in GSettings and includes window titles.
-- Shortcut-profile menu items send keys 50 ms after activating the window without checking it got focus.
-- The Chrome cover patch can glitch on a monitor whose scale differs from the primary's, while the window is in use. Cause not yet known.
+- **GTK and window layout.** Pro saves the previous button layout, including an unset default. It edits marked blocks in the GTK 3 and 4 `gtk.css` files. Restart GTK apps to see stylesheet changes. GTK 3 reveals symbols per button on hover or keyboard focus.
+- **Overlays.** Chrome, Electron and Qt windows may need per-app adjustments. In preferences, select an app and tune the corner, cover size, vertical inset and maximized inset. An explicit vertical inset also applies to maximized windows unless you set a separate maximized value. Right-click the controls to resample the title bar or move them. Shift-click or Alt-click green to toggle fullscreen.
+- **Color matching.** Automatic masking samples visible title-bar pixels and refreshes after movement, monitor changes and scaling changes. Busy tab strips can give uneven results. A solid color, pill or transparent mask is available per app. A virtual 133% and 100% monitor test covers a solid-color client. The physical mixed-scale Chrome issue still needs confirmation.
+- **Menus.** Pro watches the focused application's exported GTK menus, actions and DBusMenu updates. When the focused window changes, it cancels outstanding reads. If a shared process has multiple registered menus, it needs a matching window ID. Optional shortcut profiles send keyboard input only while the same window is focused and Shell has released its menu grab. Keyboard layouts, application versions and custom key bindings can change the result.
+- **Secondary monitors.** Optional bars reserve space at the top of each additional display. The active monitor is brighter. Disabling the bars removes the reserved space.
+- **Window picker.** The `detected-windows` preference holds application identifiers and overlay information while Pro runs. It excludes window titles and resets on enable and disable.
 
-## How the 5-layer architecture works
+## Optional adapters and migration
 
-| Layer | Target Apps | Mechanism | Undo on Disable |
-|---|---|---|---|
-| **1. Native GTK CSS** | GTK 4 / libadwaita apps, GTK 3 apps, and X11 server-decorated windows via `mutter-x11-frames` | Managed blocks in `~/.config/gtk-4.0/gtk.css` and `~/.config/gtk-3.0/gtk.css` | Removes managed blocks; deletes files only if this extension created them |
-| **2. Flatpak CSS Override** | Flatpak GTK 3 & GTK 4 apps (e.g. Extension Manager, Remmina) | Adds `xdg-config/gtk-3.0:ro` and `xdg-config/gtk-4.0:ro` to `~/.local/share/flatpak/overrides/global` | Removes only the tokens this extension added; preserves all user entries |
-| **3. Firefox Native Adapter** | Firefox (native apt, Flatpak, Snap) | Managed blocks in each profile's `chrome/userChrome.css` and `user.js` (`toolkit.legacyUserProfileCustomizations.stylesheets`) | Removes managed blocks; deletes files only if created by this extension |
-| **4. Compositor Overwrite + Opposite-Corner Eraser** | **Chrome**, **T3 Code**, **Codex / ChatGPT**, **Discord**, **VS Code (custom)**, **Element**, **Todoist**, **Qt Wayland (VLC, qBittorrent, Moonlight)**, **Zoom**, **Telegram**, **Snap**, and custom-CSD apps | Z-ordered Cairo HiDPI `St.BoxLayout` overlays in `global.window_group` with **auto-sampled titlebar masking** plus an **independent opposite-corner button eraser patch** (e.g. erases & blocks Electron's top-right `— □ ×` while placing macOS traffic lights on the top-left) | Destroys all overlays and eraser patches, disconnects all signals, clears timers immediately |
-| **5. Non-Displacing Top-Panel App Menu Bar** | Focused application on Ubuntu GNOME | Single self-contained item in the free space between `Activities` and the centered clock (`Main.panel._leftBox`). Reads real `org.gtk.Menus`, `org.gtk.Actions`, and `com.canonical.AppMenu.Registrar` / `dbusmenu` exports first; falls back to clearly labeled verified shortcut profiles (dispatched via native Clutter virtual keyboard) + always-genuine `Window` menu. Collapses **Full → Overflow (`⋯`) → Compact (`<App> ▾`) → Hidden** before ever shifting the clock or workspace indicator; never alters the dock, clock, or right indicators. | Unowns `com.canonical.AppMenu.Registrar`, destroys menus and virtual keyboard, removes panel item cleanly |
+Both adapters default to off. Upgrades keep explicit settings, so check your choices in preferences.
 
-## Key Pro features
+**Flatpak** adds read-only access to the enabled GTK configuration directories in `~/.local/share/flatpak/overrides/global`. This applies to all Flatpaks. Pro tracks the permissions it added and removes those entries on disable. An existing denial is respected.
 
-- **Auto-matched titlebar masking (`auto` mode):** Samples unobstructed pixels from the window's own titlebar using `Shell.Screenshot.pick_color` (with 6-point medoid filtering to ignore tab dividers/text) and paints an exact color-matched backdrop over the app's unstyled buttons. Separate colors are cached for focused and unfocused states, and re-sampled automatically on theme changes.
-- **Alternative cover modes:** Switch globally or per-app between `Auto-match titlebar colour`, `Adaptive capsule pill`, `Custom solid colour`, or `Transparent`.
-- **True per-window z-ordering:** Overlays live in `global.window_group` synced via `set_child_above_sibling` on `restacked`, so covering windows cleanly occlude background traffic lights. Overlays automatically hide during Overview, Fullscreen, Minimize, and workspace switches.
-- **Crisp HiDPI Cairo rendering:** Vector circles, rings, and glyphs (`×`, `−`, diagonal arrows or `+`, plus restore arrows when maximized) stay razor-sharp at 100%, 125%, 150%, and 200% scaling.
-- **Built-in calibrated presets:** Ships tuned presets for Chrome/Chromium/Brave/Edge/Vivaldi, T3 Code (`TITLEBAR_HEIGHT=40` WCO), ChatGPT/Codex (`height=36` WCO), Discord, Element, Todoist, VS Code, Cursor, Antigravity, Slack, Spotify, Obsidian, ONLYOFFICE, VLC, qBittorrent, Moonlight, Telegram, Zoom, and Firefox (fallback).
-- **Live open-window calibrator:** Preferences → **Overwrite Engine** lists currently open apps and lets you tune mode, corner, mask style, X/Y inset, and cover width/height with instant live preview on screen.
-- **Right-click quick menu on any overlaid traffic lights:** Maximize/Restore, Tile Left Half, Tile Right Half, Fullscreen, Always on Top, Resample Titlebar Color, Move Overlay Left/Right, Hide Overlay for this app, and Open Settings.
-- **Alt+Click or Shift+Click Green:** Toggles Fullscreen directly.
-- **Menu bar on every monitor:** As on macOS with extended displays, each non-primary monitor gets its own top bar with the focused app's menus and a clock. It reserves its space like GNOME's top bar, so maximized windows sit below it, and hides while a window on that monitor is fullscreen. The bar on the focused window's monitor is shown at full strength; the others are dimmed until the pointer is over them. Turn it off under Preferences → **Top Bar Menu** → *Show the menu bar on every monitor*.
+**Firefox** writes marked rules in `chrome/userChrome.css` in discovered native, Snap and Flatpak profiles, including the Flatpak `config/mozilla/firefox` and legacy `.mozilla/firefox` roots. To use custom browser CSS, review existing rules first, enable `toolkit.legacyUserProfileCustomizations.stylesheets` in Firefox `about:config` and restart the browser. This enables all custom stylesheets in that profile. Pro checks for opt-in and a successful CSS update before suppressing the overlay for that installation. A window cannot always be mapped to an individual profile.
 
-## Build & Install
+Earlier Pro builds could enable this preference through `user.js`. Pro removes tracked legacy blocks, leaves other settings intact and never edits `prefs.js`. Firefox may already have saved the old value. Restore your previous value manually in `about:config` if appropriate, then restart Firefox. Pro cannot infer your previous choice.
+
+## Build and install
+
+Use Python 3.9 or newer and `glib-compile-schemas`. If migrating, disable Standard and wait for its CSS blocks to disappear first.
 
 ```sh
 scripts/build.sh
-# If migrating from the standard extension, disable it first so both do not edit gtk.css/button-layout together:
-gnome-extensions disable traffic-light-controls@crescenzo77.github.io 2>/dev/null || true
 gnome-extensions install --force dist/traffic-light-controls-pro@crescenzo77.github.io.shell-extension.zip
 ```
 
@@ -77,9 +63,18 @@ gnome-extensions enable traffic-light-controls-pro@crescenzo77.github.io
 gnome-extensions prefs traffic-light-controls-pro@crescenzo77.github.io
 ```
 
+## Removing Pro
+
+Run `gnome-extensions disable traffic-light-controls-pro@crescenzo77.github.io`. Wait for the GTK and optional browser blocks and added Flatpak entries to disappear before logging out or uninstalling. Cleanup is asynchronous. It skips symlinks, invalid UTF-8, malformed blocks and other unsafe targets and logs the path. A failure in one file leaves the others eligible for cleanup. Correct the problem and enable and disable again to retry. Avoid simultaneous saves in another editor. Restore any previous Firefox preference as described above.
+
 ## Tests
 
+The tests use GJS, GTK 3 and 4, libadwaita, Xvfb, a private D-Bus session and headless GNOME Shell. The overlay test uses `gdctl` when available for mixed scales. The menu test checks live changes, shortcut dispatch, checked items, cancellation and reserved monitor space. The Shell tests run in isolated temporary homes.
+
 ```sh
-scripts/test.sh                 # unit, filesystem, GTK4/GTK3 render, prefs, and headless GNOME Shell E2E (one and two monitors)
-TLC_SKIP_SHELL=1 scripts/test.sh
+npm ci                            # pinned lint tools, Node.js 22.13+
+scripts/test.sh
+TLC_SKIP_SHELL=1 scripts/test.sh   # omit headless Shell tests
 ```
+
+The license is GPL-2.0-or-later.

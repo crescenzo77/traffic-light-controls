@@ -16,7 +16,9 @@ if [ "${1:-}" != --inner ]; then
     here=$(cd "$(dirname "$0")/.." && pwd)
     work=$(mktemp -d "${TMPDIR:-/tmp}/tlc-pro-shots-XXXXXX")
     run=$(mktemp -d "${TLC_RUN_PARENT:-/tmp}/tlcs-XXXXXX")
-    trap 'fusermount3 -u "$run/doc" 2>/dev/null || fusermount -u "$run/doc" 2>/dev/null || true; rm -rf "$work" "$run" 2>/dev/null || true' EXIT
+    # shellcheck source=scripts/cleanup.sh
+    . "$here/scripts/cleanup.sh"
+    trap 'cleanup_test_dir "$run" "$work" || exit 1' EXIT
 
     export HOME="$work/home"
     export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
@@ -28,8 +30,7 @@ if [ "${1:-}" != --inner ]; then
 
     uuid=$(sed -n 's/.*"uuid": *"\([^"]*\)".*/\1/p' "$here/src/metadata.json")
     dest="$XDG_DATA_HOME/gnome-shell/extensions/$uuid"
-    gnome-extensions pack "$here/src" --extra-source=lib --extra-source=stylesheet.css \
-        --out-dir="$work" --force >/dev/null
+    TLC_BUILD_DIR="$work" sh "$here/scripts/build.sh" >/dev/null
     mkdir -p "$dest"
     unzip -q "$work/$uuid.shell-extension.zip" -d "$dest"
     glib-compile-schemas "$dest/schemas"
@@ -154,7 +155,7 @@ shot desktop-notes-focused
 amb '_views[0].entries[1].btn.emit("clicked", 1)' >/dev/null
 sleep 0.6
 shot menu-open
-amb '_views[0].entries[1].menu.close(false)' >/dev/null
+amb '_closeOpenMenu()' >/dev/null
 # 3. Focus on the second monitor: its bar is bright, the primary's menus dim.
 win Sketch 'activate(global.get_current_time())' >/dev/null
 wait_for '[ "$(js "global.display.focus_window?.get_title()")" = Sketch ]'

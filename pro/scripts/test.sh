@@ -6,13 +6,23 @@ set -uo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root" || exit 1
+# shellcheck source=scripts/cleanup.sh
+. "$root/scripts/cleanup.sh"
 failed=0
 shell_lib=/usr/lib/gnome-shell
 
 step() {
     echo "== $*"
-    "$@" 2>&1 | { grep -vE 'MESA|DRI3|dbind|Gdk-Message|Glycin|^$' || true; }
-    local rc=${PIPESTATUS[0]}
+    local output rc
+    output=$(mktemp) || { failed=1; return; }
+    "$@" >"$output" 2>&1
+    rc=$?
+    grep -vE 'MESA|DRI3|dbind|Gdk-Message|Glycin|^$' "$output" || true
+    if grep -Eq 'GLib(-GObject|-GIO)?-CRITICAL|Gjs-CRITICAL|^not ok ' "$output"; then
+        echo "!! runtime diagnostic in $*"
+        rc=1
+    fi
+    rm -f "$output"
     if [ "$rc" != 0 ]; then
         echo "!! step failed (exit $rc): $*"
         failed=1
@@ -31,17 +41,20 @@ hermetic() {
         XDG_RUNTIME_DIR="$dir/run" XDG_CONFIG_HOME="$dir/config" GSETTINGS_BACKEND=memory \
         dbus-run-session -- "$@"
     rc=$?
-    rm -rf "$dir"
+    cleanup_test_dir "$dir" || return 1
     return "$rc"
 }
 
 # shellcheck disable=SC2329
 xvfb() { hermetic xvfb-run -a -s '-screen 0 1280x800x24' "$@"; }
 
-if command -v eslint >/dev/null 2>&1 && eslint --version 2>/dev/null | grep -qE '^v(9|[1-9][0-9])\.'; then
-    step eslint src tests
+if [ -x node_modules/.bin/eslint ]; then
+    step node_modules/.bin/eslint src tests
+else
+    echo "Lint skipped (install the pinned ESLint with npm ci)"
 fi
 step gjs -m tests/unit.test.js
+step timeout 60s gjs -m tests/safety.test.js
 step gjs -m tests/files.test.js
 for mode in "adw light" "adw dark" "gtk light" "gtk dark"; do
     # shellcheck disable=SC2086

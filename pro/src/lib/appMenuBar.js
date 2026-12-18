@@ -15,11 +15,13 @@ import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 
+import {PACKAGE_VERSION} from 'resource:///org/gnome/shell/misc/config.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {
     CanonicalRegistrar,
+    MenuSession,
     ShortcutDispatcher,
     activateCanonicalDbusMenuItem,
     activateGtkAction,
@@ -29,6 +31,9 @@ import {
 import {findShortcutProfile, planPanelBarLayout} from './menuProfiles.js';
 import {INACTIVE_OPACITY, activeMonitorIndex, secondaryMonitorIndices} from './monitorLayout.js';
 import {SecondaryMenuPanel} from './secondaryPanels.js';
+
+// Shell 51 replaced PopupAnimation with an options object.
+const NO_ANIMATION = parseInt(PACKAGE_VERSION, 10) >= 51 ? {animate: false} : 0;
 
 const GAP_SAFETY_PX = 16;
 const COMPACT_FALLBACK_PX = 120;
@@ -87,7 +92,12 @@ export class AppMenuBar {
         this._panelsKey = '';
 
         this._registrar = new CanonicalRegistrar(() => this._refreshForFocusedWindow());
-        this._shortcuts = new ShortcutDispatcher();
+        this._session = null;
+        this._refreshId = 0;
+        this._shortcuts = new ShortcutDispatcher(win =>
+            !this._destroyed && !Main.sessionMode.isLocked && !Main.overview.visible &&
+            global.display.focus_window === win && this._activeWindow === win &&
+            this._getConfig().enabled && this._getConfig().shortcutProfiles);
 
         this._container = new St.BoxLayout({
             style_class: 'tlc-pro-menubar',
@@ -132,12 +142,15 @@ export class AppMenuBar {
 
     _connectSignals() {
         this._connect(global.display, 'notify::focus-window', () => this._refreshForFocusedWindow());
-        this._connect(Main.overview, 'showing', () => this._syncVisibility());
+        this._connect(Main.overview, 'showing', () => {
+            this._shortcuts.cancel();
+            this._syncVisibility();
+        });
         this._connect(Main.overview, 'hidden', () => {
             this._syncVisibility();
             this._scheduleLayout();
         });
-        this._connect(Main.sessionMode, 'updated', () => this._syncVisibility());
+        this._connect(Main.sessionMode, 'updated', () => this._refreshForFocusedWindow());
         this._connect(Main.panel, 'notify::allocation', () => this._scheduleLayout());
         this._connect(Main.panel._centerBox, 'notify::allocation', () => this._scheduleLayout());
         this._connect(Main.panel._leftBox, 'notify::allocation', () => this._scheduleLayout());
@@ -235,6 +248,9 @@ export class AppMenuBar {
         this._modelGen++;
         this._syncSecondaryPanels();
         if (!cfg.enabled) {
+            this._cancelRefresh();
+            this._activeWindow = null;
+            this._activeModel = null;
             this._clearButtons();
             this._hideAllMenus();
             return;
@@ -246,7 +262,7 @@ export class AppMenuBar {
         if (this._destroyed)
             return;
         this._destroyed = true;
-        this._focusGen++;
+        this._cancelRefresh();
         if (this._layoutIdleId) {
             GLib.source_remove(this._layoutIdleId);
             this._layoutIdleId = 0;
@@ -289,11 +305,35 @@ export class AppMenuBar {
         this._scheduleLayout();
     }
 
+    _cancelRefresh() {
+        this._focusGen++;
+        this._shortcuts.cancel();
+        this._session?.close();
+        this._session = null;
+        if (this._refreshId)
+            GLib.source_remove(this._refreshId);
+        this._refreshId = 0;
+    }
+
+    _scheduleRefresh() {
+        if (this._destroyed || this._refreshId)
+            return;
+        this._refreshId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 60, () => {
+            this._refreshId = 0;
+            this._refreshForFocusedWindow();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
     async _refreshForFocusedWindow() {
         if (this._destroyed)
             return;
+        this._cancelRefresh();
         const cfg = this._getConfig();
-        if (!cfg.enabled) {
+        if (!cfg.enabled || Main.sessionMode.isLocked) {
+            this._activeWindow = null;
+            this._activeModel = null;
+            this._clearButtons();
             this._hideAllMenus();
             return;
         }
@@ -310,7 +350,9 @@ export class AppMenuBar {
             return;
         }
 
-        const gen = ++this._focusGen;
+        const gen = this._focusGen;
+        const session = new MenuSession(() => this._scheduleRefresh());
+        this._session = session;
         this._activeWindow = win;
         const tracker = Shell.WindowTracker.get_default();
         const app = tracker.get_window_app(win);
@@ -329,11 +371,13 @@ export class AppMenuBar {
             dbusTarget: null,
             gtkTarget: null,
         };
-        this._activeModel = initialModel;
-        this._modelGen++;
-        this._rebuildBar();
+        if (this._activeModel?.win !== win) {
+            this._activeModel = initialModel;
+            this._modelGen++;
+            this._rebuildBar();
+        }
 
-        const resolved = await this._resolveMenusForWindow(win, app, appName, cfg);
+        const resolved = await this._resolveMenusForWindow(win, app, appName, cfg, session);
         if (this._destroyed || gen !== this._focusGen || global.display.focus_window !== win)
             return;
 
@@ -342,7 +386,7 @@ export class AppMenuBar {
         this._rebuildBar();
     }
 
-    async _resolveMenusForWindow(win, app, appName, cfg) {
+    async _resolveMenusForWindow(win, app, appName, cfg, session) {
         const base = {
             win,
             app,
@@ -356,7 +400,9 @@ export class AppMenuBar {
         };
 
         // 1. Real GTK org.gtk.Menus (menubar/appmenu) or org.gtk.Actions
-        const gtkRes = await fetchGtkWindowMenus(win, {includeGtkActions: cfg.gtkActions});
+        const gtkRes = await fetchGtkWindowMenus(win, {includeGtkActions: cfg.gtkActions, session});
+        if (session.closed || global.display.focus_window !== win)
+            return base;
         if (gtkRes && (gtkRes.menus.length > 0 || gtkRes.appItems.length > 0)) {
             const isFullBar = gtkRes.source === 'gtk-menubar';
             base.source = gtkRes.source;
@@ -370,7 +416,7 @@ export class AppMenuBar {
             };
             // If a modern GTK4 app only exported a few app.* actions (like Ptyxis),
             // keep the real exported actions and optionally append non-duplicate
-            // verified shortcut menus only if user enabled shortcut profiles.
+            // built-in shortcut menus only if user enabled shortcut profiles.
             if (!isFullBar && cfg.shortcutProfiles) {
                 const prof = findShortcutProfile([
                     win.get_wm_class(),
@@ -393,7 +439,9 @@ export class AppMenuBar {
         if (cfg.dbusRegistrar) {
             const regTarget = this._registrar.findForWindow(win);
             if (regTarget) {
-                const dbusRes = await fetchCanonicalDbusMenu(regTarget);
+                const dbusRes = await fetchCanonicalDbusMenu(regTarget, session);
+                if (session.closed || global.display.focus_window !== win)
+                    return base;
                 if (dbusRes && dbusRes.menus.length > 0) {
                     base.source = 'dbusmenu';
                     base.sourceLabel = 'Exported DBusMenu';
@@ -404,7 +452,7 @@ export class AppMenuBar {
             }
         }
 
-        // 3. Clearly labeled verified shortcut profile (Chrome, T3 Code, Codex, VS Code, Firefox, etc.)
+        // 3. Clearly labeled built-in shortcut profile (Chrome, T3 Code, Codex, VS Code, Firefox, etc.)
         if (cfg.shortcutProfiles) {
             const prof = findShortcutProfile([
                 win.get_wm_class(),
@@ -447,7 +495,7 @@ export class AppMenuBar {
         if (this._openMenu) {
             const m = this._openMenu;
             this._openMenu = null;
-            m.close(false);
+            m.close(NO_ANIMATION);
         }
     }
 
@@ -628,16 +676,20 @@ export class AppMenuBar {
         view.menuManager.addMenu(menu);
 
         const openThisMenu = () => {
+            // A menu must be anchored to a mapped, allocated button. A live
+            // model update can replace the button during a pointer crossing.
+            if (!btn.mapped || !btn.has_allocation() || btn.width <= 0 || btn.height <= 0)
+                return;
             if (this._openMenu && this._openMenu !== menu)
-                this._openMenu.close(false);
+                this._openMenu.close(NO_ANIMATION);
             menu.removeAll();
             populateFn(menu);
-            menu.open(true);
+            menu.open(NO_ANIMATION);
         };
 
         btn.connect('clicked', () => {
             if (menu.isOpen)
-                menu.close(true);
+                menu.close(NO_ANIMATION);
             else
                 openThisMenu();
         });
@@ -686,9 +738,9 @@ export class AppMenuBar {
             const row = new PopupMenu.PopupMenuItem(item.label);
             row.setSensitive(item.enabled !== false);
             if (item.checked === true)
-                row.setOrnament(PopupMenu.PopupOrnament.CHECK);
+                row.setOrnament(PopupMenu.Ornament.CHECK);
             else if (item.checked === false)
-                row.setOrnament(PopupMenu.PopupOrnament.NONE);
+                row.setOrnament(PopupMenu.Ornament.NONE);
 
             if (item.accel) {
                 row.add_child(new St.Label({
@@ -707,7 +759,7 @@ export class AppMenuBar {
     }
 
     _invokeItem(model, item) {
-        if (!model?.win)
+        if (!model?.win || model !== this._activeModel || Main.sessionMode.isLocked)
             return;
         if (item.kind === 'gtk-action' && model.gtkTarget) {
             const path = item.prefix === 'win' ? model.gtkTarget.winPath : model.gtkTarget.appPath;
@@ -835,7 +887,7 @@ export class AppMenuBar {
                 const title = (w.get_title() || model.appName).slice(0, 44);
                 const item = new PopupMenu.PopupMenuItem(title);
                 if (w === win)
-                    item.setOrnament(PopupMenu.PopupOrnament.CHECK);
+                    item.setOrnament(PopupMenu.Ornament.CHECK);
                 item.connect('activate', () => w.activate(global.get_current_time()));
                 menu.addMenuItem(item);
             }

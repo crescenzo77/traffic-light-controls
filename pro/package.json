@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {"lint": "eslint src tests"},
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.17.0"
+  }
+}

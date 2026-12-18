@@ -24,14 +24,14 @@
       <summary>Style GTK 3 windows</summary>
     </key>
     <key name="apply-flatpak" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>Expose gtk.css read-only to Flatpak apps</summary>
       <description>Adds xdg-config/gtk-3.0:ro and xdg-config/gtk-4.0:ro to ~/.local/share/flatpak/overrides/global and removes only the entries this extension added on disable.</description>
     </key>
     <key name="apply-firefox" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>Style Firefox natively via userChrome.css</summary>
-      <description>Writes a clearly marked CSS block in Firefox profiles and enables toolkit.legacyUserProfileCustomizations.stylesheets in a managed user.js block. Both are removed on disable.</description>
+      <description>Manages CSS only. Custom stylesheets must be enabled separately in Firefox.</description>
     </key>
 
     <!-- Appearance (shared by native CSS and compositor overlays) -->
@@ -181,7 +181,7 @@
     <key name="appmenu-shortcut-profiles" type="b">
       <default>true</default>
       <summary>Enable labeled shortcut profiles when an app exports no menu</summary>
-      <description>Provides clearly labeled, verified keyboard-shortcut menus for Chrome, T3 Code, Codex, VS Code, Firefox, Discord and terminals when no D-Bus menu export is available.</description>
+      <description>Provides clearly labeled, keyboard-shortcut menus for Chrome, T3 Code, Codex, VS Code, Firefox, Discord and terminals when no D-Bus menu export is available.</description>
     </key>
     <key name="appmenu-compact-only" type="b">
       <default>false</default>
@@ -194,6 +194,10 @@
     </key>
 
     <!-- Internal state used to undo changes and sync window picker with Prefs -->
+    <key name="saved-layout-was-default" type="b">
+      <default>false</default>
+      <summary>Restore the default instead of writing an explicit override</summary>
+    </key>
     <key name="saved-button-layout-valid" type="b">
       <default>false</default>
       <summary>Internal: a previous button layout is saved</summary>

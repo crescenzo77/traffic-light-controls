@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Native Firefox userChrome.css + user.js adapter. Discovers Firefox profiles
+// Native Firefox userChrome.css adapter. Discovers Firefox profiles
 // across native (~/.mozilla/firefox), Flatpak and Snap locations, writes
 // clearly marked blocks, and removes them cleanly on disable.
 
@@ -8,7 +8,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {darken, normalizeOptions} from './css.js';
-import {applyBlock, clearBlock, inspectFile, readText} from './cssFiles.js';
+import {applyBlock, clearBlock, inspectFile, readText, tryEdit} from './cssFiles.js';
 
 export const USER_JS_BEGIN =
     '// >>> traffic-light-controls-pro: managed by a GNOME Shell extension; edits inside this block are replaced >>>';
@@ -122,10 +122,6 @@ ${hide ? `.titlebar-buttonbox:hover .titlebar-button > .toolbarbutton-icon,
 `;
 }
 
-export function buildFirefoxUserJs() {
-    return 'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\n';
-}
-
 /**
  * Pure parser for Firefox profiles.ini. Returns resolved profile directory paths.
  *
@@ -182,100 +178,125 @@ export function firefoxRoots(homeDir = GLib.get_home_dir()) {
     return [
         GLib.build_filenamev([homeDir, '.mozilla', 'firefox']),
         GLib.build_filenamev([homeDir, '.var', 'app', 'org.mozilla.firefox', '.mozilla', 'firefox']),
+        GLib.build_filenamev([homeDir, '.var', 'app', 'org.mozilla.firefox', 'config', 'mozilla', 'firefox']),
         GLib.build_filenamev([homeDir, 'snap', 'firefox', 'common', '.mozilla', 'firefox']),
     ];
 }
 
-/**
- * Discovers existing Firefox profile directories across native, Flatpak and Snap.
- *
- * @param {string} [homeDir]
- * @returns {Promise<string[]>} existing profile directory paths
- */
-export async function discoverFirefoxProfiles(homeDir = GLib.get_home_dir()) {
-    const found = [];
+async function discoverByInstall(homeDir, onError) {
+    const found = new Map();
     for (const root of firefoxRoots(homeDir)) {
-        const iniFile = Gio.File.new_for_path(GLib.build_filenamev([root, 'profiles.ini']));
-        // eslint-disable-next-line no-await-in-loop
-        const {exists, symlink} = await inspectFile(iniFile);
-        if (!exists || symlink)
-            continue;
-        // eslint-disable-next-line no-await-in-loop
-        const text = await readText(iniFile);
-        for (const profPath of parseFirefoxProfilesIni(text, root)) {
-            const profFile = Gio.File.new_for_path(profPath);
+        const install = root.includes('/.var/app/') ? 'flatpak'
+            : root.includes('/snap/firefox/') ? 'snap' : 'native';
+        try {
+            const ini = Gio.File.new_for_path(`${root}/profiles.ini`);
             // eslint-disable-next-line no-await-in-loop
-            const info = await inspectFile(profFile);
-            if (info.exists && !info.symlink && info.type === Gio.FileType.DIRECTORY) {
-                if (!found.includes(profPath))
-                    found.push(profPath);
+            const info = await inspectFile(ini);
+            if (!info.exists)
+                continue;
+            if (info.symlink || info.type !== Gio.FileType.REGULAR)
+                throw new Error('Unsafe profiles.ini');
+            // eslint-disable-next-line no-await-in-loop
+            const text = await readText(ini);
+            for (const path of parseFirefoxProfilesIni(text, root)) {
+                if (!GLib.path_is_absolute(path))
+                    continue;
+                // eslint-disable-next-line no-await-in-loop
+                const profile = await inspectFile(Gio.File.new_for_path(path));
+                if (profile.exists && profile.type === Gio.FileType.DIRECTORY && !profile.symlink)
+                    found.set(path, install);
             }
+        } catch (e) {
+            onError?.(install);
+            console.error('Traffic lights: cannot inspect Firefox profiles', e);
         }
     }
     return found;
 }
 
-/**
- * Writes managed userChrome.css and user.js blocks into every discovered Firefox profile.
- *
- * @param {object} options normalized style options
- * @param {string[]} createdFiles currently tracked created files
- * @param {string} [homeDir]
- * @returns {Promise<{profileCount: number, managedFiles: string[], createdFiles: string[]}>}
- */
-export async function applyFirefoxProfiles(options, createdFiles = [], homeDir = GLib.get_home_dir()) {
-    const profiles = await discoverFirefoxProfiles(homeDir);
-    const css = buildFirefoxCss(options);
-    const userJs = buildFirefoxUserJs();
-    const managedFiles = [];
-    let created = [...createdFiles];
-
-    for (const dir of profiles) {
-        const chromePath = GLib.build_filenamev([dir, 'chrome', 'userChrome.css']);
-        const userJsPath = GLib.build_filenamev([dir, 'user.js']);
-
-        // eslint-disable-next-line no-await-in-loop
-        const cssRes = await applyBlock(chromePath, css);
-        if (cssRes.status === 'written' || cssRes.status === 'unchanged') {
-            managedFiles.push(chromePath);
-            if (cssRes.created && !created.includes(chromePath))
-                created = [...created, chromePath];
-        }
-
-        // eslint-disable-next-line no-await-in-loop
-        const jsRes = await applyBlock(userJsPath, userJs, {
-            begin: USER_JS_BEGIN,
-            end: USER_JS_END,
-        });
-        if (jsRes.status === 'written' || jsRes.status === 'unchanged') {
-            managedFiles.push(userJsPath);
-            if (jsRes.created && !created.includes(userJsPath))
-                created = [...created, userJsPath];
-        }
-    }
-
-    return {profileCount: profiles.length, managedFiles, createdFiles: created};
+export async function discoverFirefoxProfiles(homeDir = GLib.get_home_dir()) {
+    return [...(await discoverByInstall(homeDir)).keys()];
 }
 
-/**
- * Removes managed blocks from every Firefox file previously touched.
- *
- * @param {string[]} managedFiles tracked paths
- * @param {string[]} createdFiles files created by this extension
- * @returns {Promise<{createdFiles: string[]}>}
- */
-export async function clearFirefoxProfiles(managedFiles = [], createdFiles = []) {
-    let created = [...createdFiles];
-    for (const path of managedFiles) {
-        const isUserJs = path.endsWith('/user.js');
-        const opts = {
-            deleteIfEmpty: created.includes(path),
-            ...(isUserJs ? {begin: USER_JS_BEGIN, end: USER_JS_END} : {}),
-        };
+// Do not turn on arbitrary custom browser CSS or edit Firefox's own prefs.js.
+// A user.js override takes precedence on the next Firefox startup.
+async function stylesEnabled(dir) {
+    for (const name of ['user.js', 'prefs.js']) {
+        const file = Gio.File.new_for_path(`${dir}/${name}`);
         // eslint-disable-next-line no-await-in-loop
-        const res = await clearBlock(path, opts);
-        if (res.deleted || res.status === 'absent')
-            created = created.filter(p => p !== path);
+        const info = await inspectFile(file);
+        if (!info.exists)
+            continue;
+        if (info.symlink || info.type !== Gio.FileType.REGULAR)
+            return false;
+        // eslint-disable-next-line no-await-in-loop
+        const text = await readText(file);
+        const pref = /^\s*user_pref\(\s*"toolkit\.legacyUserProfileCustomizations\.stylesheets"\s*,\s*(true|false)\s*\);/gm;
+        const last = [...text.matchAll(pref)].at(-1);
+        if (last)
+            return last[1] === 'true';
     }
-    return {createdFiles: created};
+    return false;
+}
+
+// Persist each successful change immediately. Skipped or inaccessible files
+// stay in the cleanup list for a later retry, including legacy user.js blocks.
+export async function syncFirefox(settings, options, active = () => true, home = GLib.get_home_dir()) {
+    const managed = new Set(settings.get_strv('managed-firefox-files'));
+    const created = new Set(settings.get_strv('created-css-files'));
+    const failed = new Set();
+    const ready = new Set();
+    const profiles = options && active()
+        ? await discoverByInstall(home, kind => failed.add(kind)) : new Map();
+    const wanted = new Set([...profiles.keys()].map(dir => `${dir}/chrome/userChrome.css`));
+    function save() {
+        settings.set_strv('managed-firefox-files', [...managed]);
+        settings.set_strv('created-css-files', [...created]);
+    }
+    for (const path of managed) {
+        if (!active())
+            return [];
+        if (wanted.has(path))
+            continue;
+        const legacy = path.endsWith('/user.js');
+        if (!legacy && !path.endsWith('/chrome/userChrome.css'))
+            continue;
+        // eslint-disable-next-line no-await-in-loop
+        const result = await tryEdit(path, () => clearBlock(path, {
+            deleteIfEmpty: created.has(path),
+            ...(legacy ? {begin: USER_JS_BEGIN, end: USER_JS_END} : {}),
+        }, active));
+        if (result) {
+            managed.delete(path);
+            created.delete(path);
+            save();
+        }
+    }
+    for (const [dir, kind] of profiles) {
+        if (!active())
+            return [];
+        const path = `${dir}/chrome/userChrome.css`;
+        // eslint-disable-next-line no-await-in-loop
+        const result = await tryEdit(path, () => applyBlock(path, buildFirefoxCss(options), undefined, active));
+        if (!result) {
+            failed.add(kind);
+            continue;
+        }
+        managed.add(path);
+        if (result.created)
+            created.add(path);
+        else if (result.unowned)
+            created.delete(path);
+        save();
+        try {
+            // eslint-disable-next-line no-await-in-loop
+            if (await stylesEnabled(dir))
+                ready.add(kind);
+            else
+                failed.add(kind);
+        } catch {
+            failed.add(kind);
+        }
+    }
+    return [...ready].filter(kind => !failed.has(kind));
 }

@@ -31,7 +31,6 @@ function snapshotMetaWindow(win) {
         skipTaskbar: win.is_skip_taskbar(),
         width: rect.width,
         height: rect.height,
-        title: win.get_title() ?? '',
     };
 }
 
@@ -100,6 +99,8 @@ export class OverlayManager {
         this._connect(global.display, 'grab-op-end', () => {
             this._grabActive = false;
             this._syncAllPositionsAndVisibility();
+            for (const win of this._entries.keys())
+                this._scheduleColorSamples(win, [160]);
         });
         this._connect(global.workspace_manager, 'active-workspace-changed', () => {
             this._syncAllPositionsAndVisibility();
@@ -109,10 +110,16 @@ export class OverlayManager {
             this._syncAllPositionsAndVisibility();
             this._syncAllStacking();
         });
+        this._connect(Main.sessionMode, 'updated', () => this._syncAllPositionsAndVisibility());
+        this._connect(Main.layoutManager, 'monitors-changed', () =>
+            this.reconcileAll({resampleColors: true}));
+        this._connect(global.display, 'window-entered-monitor', (_display, _monitor, win) => {
+            this._syncWindow(win);
+            this._scheduleColorSamples(win, [180, 600]);
+        });
         const themeCtx = St.ThemeContext.get_for_stage(global.stage);
         this._connect(themeCtx, 'notify::scale-factor', () => {
-            for (const entry of this._entries.values())
-                entry.overlay.repaintAll();
+            this.reconcileAll({resampleColors: true});
         });
     }
 
@@ -182,6 +189,10 @@ export class OverlayManager {
                 || existing.profile.corner !== decision.profile.corner
                 || existing.profile.offsetX !== decision.profile.offsetX
                 || existing.profile.offsetY !== decision.profile.offsetY
+                || existing.profile.maximizedOffsetY !== decision.profile.maximizedOffsetY
+                || existing.profile.coverHeight !== decision.profile.coverHeight
+                || existing.profile.eraseOffsetX !== decision.profile.eraseOffsetX
+                || existing.profile.eraseOffsetY !== decision.profile.eraseOffsetY
                 || existing.profile.coverWidth !== decision.profile.coverWidth
                 || existing.profile.eraseOpposite !== decision.profile.eraseOpposite
                 || existing.profile.eraseWidth !== decision.profile.eraseWidth
@@ -284,9 +295,7 @@ export class OverlayManager {
         if (!entry)
             return;
         this._entries.delete(win);
-        for (const tid of entry.sampleTimers)
-            GLib.source_remove(tid);
-        entry.sampleTimers.clear();
+        this._cancelSamples(entry);
         for (const {obj, id} of entry.signalIds) {
             try {
                 obj.disconnect(id);
@@ -320,7 +329,7 @@ export class OverlayManager {
     }
 
     _shouldBeVisible(win, windowActor) {
-        if (Main.overview.visible)
+        if (Main.overview.visible || Main.sessionMode.isLocked)
             return false;
         if (!windowActor || !windowActor.visible)
             return false;
@@ -336,7 +345,7 @@ export class OverlayManager {
         const entry = this._entries.get(win);
         if (!entry)
             return;
-        entry.overlay.setVisible(this._shouldBeVisible(win, entry.windowActor));
+        this._syncWindow(win);
     }
 
     _syncWindow(win) {
@@ -345,11 +354,25 @@ export class OverlayManager {
             return;
         const visible = this._shouldBeVisible(win, entry.windowActor);
         entry.overlay.setVisible(visible);
-        if (!visible)
+        if (!visible) {
+            entry.lastGeom = null;
+            this._cancelSamples(entry);
             return;
+        }
 
         const rect = win.get_frame_rect();
         const geom = computeOverlayGeometry(rect, entry.profile, win.is_maximized());
+        const monitor = win.get_monitor();
+        const moved = entry.monitor !== monitor;
+        if (moved)
+            entry.overlay.clearSampledColors();
+        const previous = entry.lastGeom;
+        if (moved || !previous || previous.x !== geom.x || previous.y !== geom.y ||
+            previous.width !== geom.width || previous.height !== geom.height ||
+            previous.eraser?.x !== geom.eraser?.x || entry.frameWidth !== rect.width)
+            this._scheduleColorSamples(win, [180, 650]);
+        entry.monitor = monitor;
+        entry.frameWidth = rect.width;
         entry.lastGeom = geom;
         entry.overlay.setGeometry(geom);
     }
@@ -375,9 +398,20 @@ export class OverlayManager {
         }
     }
 
+    _cancelSamples(entry) {
+        entry.sampleSeq++;
+        for (const id of entry.sampleTimers)
+            GLib.source_remove(id);
+        entry.sampleTimers.clear();
+    }
+
     _scheduleColorSamples(win, delaysMs) {
         const entry = this._entries.get(win);
-        if (!entry || (entry.profile.maskMode !== 'auto' && !entry.profile.eraseOpposite))
+        if (!entry)
+            return;
+        this._cancelSamples(entry);
+        if (this._grabActive || !entry.overlay.actor.visible ||
+            (entry.profile.maskMode !== 'auto' && !entry.profile.eraseOpposite))
             return;
         for (const delay of delaysMs) {
             const tid = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE, delay, () => {
@@ -407,25 +441,24 @@ export class OverlayManager {
         const seq = ++entry.sampleSeq;
         const focusedAtStart = win.appears_focused;
 
+        const valid = () => !this._destroyed && !this._grabActive &&
+            this._entries.get(win) === entry && entry.sampleSeq === seq &&
+            win.appears_focused === focusedAtStart && this._shouldBeVisible(win, entry.windowActor);
+        const deps = {Clutter, Shell, tray: Main.messageTray, valid};
         let mainRgb = null;
         if (entry.profile.maskMode === 'auto' && mainPoints.length > 0)
-            mainRgb = await sampleWindowTitlebarColor({Clutter, Shell}, entry.windowActor, mainPoints);
+            mainRgb = await sampleWindowTitlebarColor(deps, entry.windowActor, mainPoints);
 
         let eraserRgb = null;
-        if (!this._destroyed && entry.profile.eraseOpposite && eraserPoints.length > 0)
-            eraserRgb = await sampleWindowTitlebarColor({Clutter, Shell}, entry.windowActor, eraserPoints);
+        if (valid() && entry.profile.eraseOpposite && eraserPoints.length > 0)
+            eraserRgb = await sampleWindowTitlebarColor(deps, entry.windowActor, eraserPoints);
 
-        if (this._destroyed)
-            return;
-        const current = this._entries.get(win);
-        if (!current || current.sampleSeq !== seq)
-            return;
-        if (win.appears_focused !== focusedAtStart)
+        if (!valid())
             return;
         if (mainRgb)
-            current.overlay.setSampledColor(mainRgb, focusedAtStart);
+            entry.overlay.setSampledColor(mainRgb, focusedAtStart);
         if (eraserRgb)
-            current.overlay.setEraserSampledColor(eraserRgb, focusedAtStart);
+            entry.overlay.setEraserSampledColor(eraserRgb, focusedAtStart);
     }
 
     _schedulePublishDetected() {
@@ -456,7 +489,6 @@ export class OverlayManager {
             if (!byKey.has(decision.appKey)) {
                 byKey.set(decision.appKey, {
                     appKey: decision.appKey,
-                    title: snap.title.slice(0, 60),
                     overlaid: decision.overlay,
                     reason: decision.reason,
                     corner: decision.profile?.corner ?? null,

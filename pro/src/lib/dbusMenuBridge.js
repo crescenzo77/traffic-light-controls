@@ -5,7 +5,7 @@
 //   2. com.canonical.AppMenu.Registrar + com.canonical.dbusmenu (Qt/Electron/GTK3)
 //   3. org.gtk.Actions (app.* / win.* live GActions for GTK4/libadwaita apps)
 //   4. Native Clutter VirtualInputDevice keyboard dispatcher for clearly labeled
-//      verified shortcut profiles when an app exports no menu over D-Bus.
+//      built-in shortcut profiles when an app exports no menu over D-Bus.
 
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
@@ -40,7 +40,7 @@ const DBUS_TIMEOUT_MS = 1200;
 const MAX_MENU_DEPTH = 4;
 const MAX_MENU_ITEMS = 80;
 
-function dbusCall(busName, objectPath, iface, method, params = null, replyType = null) {
+function dbusCall(busName, objectPath, iface, method, params = null, replyType = null, cancellable = null) {
     return new Promise((resolve, reject) => {
         Gio.DBus.session.call(
             busName,
@@ -51,7 +51,7 @@ function dbusCall(busName, objectPath, iface, method, params = null, replyType =
             replyType,
             Gio.DBusCallFlags.NO_AUTO_START,
             DBUS_TIMEOUT_MS,
-            null,
+            cancellable,
             (conn, res) => {
                 try {
                     resolve(conn.call_finish(res));
@@ -81,6 +81,7 @@ export class CanonicalRegistrar {
         if (this._enabled)
             return;
         this._enabled = true;
+        this._requests = new Gio.Cancellable();
         try {
             this._exported = Gio.DBusExportedObject.wrapJSObject(REGISTRAR_XML, this);
             this._exported.export(Gio.DBus.session, REGISTRAR_PATH);
@@ -141,6 +142,7 @@ export class CanonicalRegistrar {
             }
             this._exported = null;
         }
+        this._requests.cancel();
         this._entries.clear();
     }
 
@@ -157,7 +159,7 @@ export class CanonicalRegistrar {
             'org.freedesktop.DBus',
             'GetConnectionUnixProcessID',
             new GLib.Variant('(s)', [sender]),
-            new GLib.VariantType('(u)')
+            new GLib.VariantType('(u)'), this._requests
         ).then(res => {
             const [pid] = res.deepUnpack();
             if (this._entries.get(windowId) === entry) {
@@ -196,18 +198,17 @@ export class CanonicalRegistrar {
         // Fallback: match by Unix PID of the D-Bus sender
         const pid = metaWindow.get_pid?.() ?? 0;
         if (pid > 0) {
-            for (const entry of this._entries.values()) {
-                if (entry.pid === pid)
-                    return entry;
-            }
+            const matches = [...this._entries.values()].filter(entry => entry.pid === pid);
+            return matches.length === 1 ? matches[0] : null;
         }
         return null;
     }
 }
 
 function parseDbusMenuNode(node, depth = 0, counter = {n: 0}) {
-    if (!node || depth > MAX_MENU_DEPTH || counter.n > MAX_MENU_ITEMS)
+    if (!node || depth > MAX_MENU_DEPTH || counter.n >= MAX_MENU_ITEMS)
         return null;
+    counter.n++;
     const [id, props, children] = node;
     const visible = props.visible !== undefined ? Boolean(props.visible.unpack()) : true;
     if (!visible)
@@ -216,7 +217,6 @@ function parseDbusMenuNode(node, depth = 0, counter = {n: 0}) {
     if (type === 'separator')
         return {kind: 'separator'};
 
-    counter.n++;
     const label = stripMnemonic(props.label ? props.label.unpack() : '');
     const enabled = props.enabled !== undefined ? Boolean(props.enabled.unpack()) : true;
     const toggleType = props['toggle-type'] ? props['toggle-type'].unpack() : '';
@@ -235,6 +235,8 @@ function parseDbusMenuNode(node, depth = 0, counter = {n: 0}) {
     const subItems = [];
     if (Array.isArray(children)) {
         for (const childVariant of children) {
+            if (counter.n >= MAX_MENU_ITEMS)
+                break;
             const parsed = parseDbusMenuNode(childVariant.deepUnpack(), depth + 1, counter);
             if (parsed)
                 subItems.push(parsed);
@@ -270,10 +272,12 @@ function parseDbusMenuNode(node, depth = 0, counter = {n: 0}) {
  * @param {{service: string, path: string}} target
  * @returns {Promise<{service: string, path: string, menus: object[]}|null>}
  */
-export async function fetchCanonicalDbusMenu(target) {
+export async function fetchCanonicalDbusMenu(target, session) {
     if (!target?.service || !target?.path)
         return null;
     try {
+        for (const signal of ['LayoutUpdated', 'ItemsPropertiesUpdated'])
+            session.watch(target.service, target.path, 'com.canonical.dbusmenu', signal);
         const propNames = ['label', 'enabled', 'visible', 'type', 'toggle-type', 'toggle-state', 'shortcut', 'children-display'];
         const res = await dbusCall(
             target.service,
@@ -281,12 +285,15 @@ export async function fetchCanonicalDbusMenu(target) {
             'com.canonical.dbusmenu',
             'GetLayout',
             new GLib.Variant('(iias)', [0, MAX_MENU_DEPTH, propNames]),
-            new GLib.VariantType('(u(ia{sv}av))'));
+            new GLib.VariantType('(u(ia{sv}av))'), session.cancellable);
         const [, root] = res.deepUnpack();
         const [, , topChildren] = root;
         const menus = [];
+        const counter = {n: 0};
         for (const childV of topChildren ?? []) {
-            const parsed = parseDbusMenuNode(childV.deepUnpack(), 0, {n: 0});
+            if (counter.n >= MAX_MENU_ITEMS)
+                break;
+            const parsed = parseDbusMenuNode(childV.deepUnpack(), 0, counter);
             if (parsed && parsed.label && parsed.items?.length > 0)
                 menus.push({title: parsed.label, id: parsed.id, items: parsed.items});
         }
@@ -306,17 +313,18 @@ export function activateCanonicalDbusMenuItem(service, path, id) {
     ).catch(() => {});
 }
 
-async function describeGtkActions(busName, objectPath, prefix) {
+async function describeGtkActions(busName, objectPath, prefix, session) {
     if (!busName || !objectPath)
         return [];
     try {
+        session.watch(busName, objectPath, 'org.gtk.Actions', 'Changed');
         const res = await dbusCall(
             busName,
             objectPath,
             'org.gtk.Actions',
             'DescribeAll',
             null,
-            new GLib.VariantType('(a{s(bgav)})'));
+            new GLib.VariantType('(a{s(bgav)})'), session.cancellable);
         const [map] = res.deepUnpack();
         const out = [];
         for (const [name, tuple] of Object.entries(map ?? {})) {
@@ -342,11 +350,12 @@ async function describeGtkActions(busName, objectPath, prefix) {
 }
 
 function readGioMenuModel(model, actionsByName, depth = 0, counter = {n: 0}) {
-    if (!model || depth > MAX_MENU_DEPTH || counter.n > MAX_MENU_ITEMS)
+    if (!model || depth > MAX_MENU_DEPTH || counter.n >= MAX_MENU_ITEMS)
         return [];
     const items = [];
     const n = model.get_n_items();
-    for (let i = 0; i < n && counter.n <= MAX_MENU_ITEMS; i++) {
+    for (let i = 0; i < n && counter.n < MAX_MENU_ITEMS; i++) {
+        counter.n++;
         const section = model.get_item_link(i, Gio.MENU_LINK_SECTION);
         if (section) {
             const secItems = readGioMenuModel(section, actionsByName, depth + 1, counter);
@@ -362,7 +371,6 @@ function readGioMenuModel(model, actionsByName, depth = 0, counter = {n: 0}) {
         const label = stripMnemonic(labelV ? labelV.unpack() : '');
         const submenu = model.get_item_link(i, Gio.MENU_LINK_SUBMENU);
         if (submenu) {
-            counter.n++;
             const subItems = readGioMenuModel(submenu, actionsByName, depth + 1, counter);
             if (label && subItems.length > 0)
                 items.push({kind: 'submenu', label, enabled: true, items: subItems});
@@ -373,7 +381,6 @@ function readGioMenuModel(model, actionsByName, depth = 0, counter = {n: 0}) {
         const fullAction = actionV ? actionV.unpack() : '';
         if (!label || !fullAction)
             continue;
-        counter.n++;
 
         const dot = fullAction.indexOf('.');
         const prefix = dot > 0 ? fullAction.slice(0, dot) : 'app';
@@ -394,51 +401,100 @@ function readGioMenuModel(model, actionsByName, depth = 0, counter = {n: 0}) {
     return items;
 }
 
-/**
- * A Gio.DBusMenuModel has no items until something subscribes to it: it asks
- * the app for its contents only once a handler is connected, and every
- * submenu and section is a separate model that loads on its own. Subscribes
- * to the whole tree and waits for each part, up to `timeoutMs` per level.
- * The handlers are pushed onto `handles`; disconnect them once read.
- *
- * @param {object} model Gio.MenuModel
- * @param {Array} handles receives [model, handlerId] pairs
- * @param {number} timeoutMs
- * @param {number} depth
- * @returns {Promise<void>}
- */
-export async function loadMenuModel(model, handles, timeoutMs = 500, depth = 0) {
-    if (!model || depth > MAX_MENU_DEPTH)
-        return;
-    await new Promise(resolve => {
-        let timer = 0;
-        const finish = () => {
-            if (timer) {
-                GLib.source_remove(timer);
-                timer = 0;
-            }
-            resolve();
-        };
-        handles.push([model, model.connect('items-changed', finish)]);
-        if (model.get_n_items() > 0) {
-            finish();
-            return;
-        }
-        timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeoutMs, () => {
-            timer = 0;
-            resolve();
-            return GLib.SOURCE_REMOVE;
-        });
-    });
-    const children = [];
-    for (let i = 0; i < model.get_n_items(); i++) {
-        for (const link of [Gio.MENU_LINK_SECTION, Gio.MENU_LINK_SUBMENU]) {
-            const child = model.get_item_link(i, link);
-            if (child)
-                children.push(loadMenuModel(child, handles, timeoutMs, depth + 1));
-        }
+// One subscription lifetime per focused window and refresh. Keep models live
+// after the initial read, and settle every pending wait on cancellation.
+export class MenuSession {
+    constructor(onChanged) {
+        this.cancellable = new Gio.Cancellable();
+        this._onChanged = onChanged;
+        this._models = new Map();
+        this._subscriptions = [];
+        this._pending = new Set();
+        this._remaining = MAX_MENU_ITEMS;
+        this._deadline = 0;
+        this._timer = 0;
+        this.closed = false;
     }
-    await Promise.all(children);
+
+    watch(bus, path, iface, signal) {
+        if (this.closed)
+            return;
+        const id = Gio.DBus.session.signal_subscribe(bus, iface, signal, path, null,
+            Gio.DBusSignalFlags.NONE, () => this._changed());
+        this._subscriptions.push(id);
+    }
+
+    _changed() {
+        if (!this.closed)
+            this._onChanged();
+    }
+
+    _settle() {
+        for (const finish of this._pending)
+            finish();
+        if (this._timer)
+            GLib.source_remove(this._timer);
+        this._timer = 0;
+    }
+
+    close() {
+        if (this.closed)
+            return;
+        this.closed = true;
+        this.cancellable.cancel();
+        this._settle();
+        for (const [model, id] of this._models)
+            model.disconnect(id);
+        this._models.clear();
+        for (const id of this._subscriptions)
+            Gio.DBus.session.signal_unsubscribe(id);
+        this._subscriptions.length = 0;
+    }
+
+    async load(model, depth = 0) {
+        if (!model || this.closed || depth > MAX_MENU_DEPTH || this._models.has(model) ||
+            this._models.size >= MAX_MENU_ITEMS || this._remaining <= 0)
+            return;
+        if (!this._deadline)
+            this._deadline = GLib.get_monotonic_time() + 500000;
+        await new Promise(resolve => {
+            const finish = () => {
+                this._pending.delete(finish);
+                resolve();
+            };
+            this._pending.add(finish);
+            this._models.set(model, model.connect('items-changed', () => {
+                if (this._pending.has(finish))
+                    finish();
+                else
+                    this._changed();
+            }));
+            const ms = Math.ceil((this._deadline - GLib.get_monotonic_time()) / 1000);
+            if (model.get_n_items() || ms <= 0) {
+                finish();
+            } else if (!this._timer) {
+                this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+                    this._timer = 0;
+                    this._settle();
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
+        });
+        if (this.closed)
+            return;
+        const children = [];
+        for (let i = 0; i < model.get_n_items() && this._remaining > 0; i++) {
+            this._remaining--;
+            for (const link of [Gio.MENU_LINK_SECTION, Gio.MENU_LINK_SUBMENU]) {
+                const child = model.get_item_link(i, link);
+                if (child)
+                    children.push(this.load(child, depth + 1));
+            }
+        }
+        await Promise.all(children);
+        if (!depth && !this.closed)
+            this._settle();
+    }
 }
 
 /**
@@ -446,10 +502,10 @@ export async function loadMenuModel(model, handles, timeoutMs = 500, depth = 0) 
  * (menubar / appmenu) or real exported org.gtk.Actions (app.* / win.*).
  *
  * @param {object} metaWindow Meta.Window
- * @param {{includeGtkActions: boolean}} opts
+ * @param {{includeGtkActions: boolean, session: MenuSession}} opts
  * @returns {Promise<{source: 'gtk-menubar'|'gtk-actions', busName: string, appPath: string, winPath: string, appItems: object[], menus: object[]}|null>}
  */
-export async function fetchGtkWindowMenus(metaWindow, {includeGtkActions = true} = {}) {
+export async function fetchGtkWindowMenus(metaWindow, {includeGtkActions = true, session}) {
     const busName = metaWindow.get_gtk_unique_bus_name?.();
     if (!busName)
         return null;
@@ -460,27 +516,31 @@ export async function fetchGtkWindowMenus(metaWindow, {includeGtkActions = true}
     const appMenuPath = metaWindow.get_gtk_app_menu_object_path?.() ?? '';
 
     const [appActions, winActions] = await Promise.all([
-        describeGtkActions(busName, appPath, 'app'),
-        describeGtkActions(busName, winPath, 'win'),
+        describeGtkActions(busName, appPath, 'app', session),
+        describeGtkActions(busName, winPath, 'win', session),
     ]);
+    if (session.closed)
+        return null;
     const allActions = [...appActions, ...winActions];
     const byName = new Map(allActions.map(a => [`${a.prefix}.${a.name}`, a]));
 
     // 1. Real exported GMenuModel menubar / appmenu
     if (menubarPath || appMenuPath) {
-        // Keep the models subscribed until they are read.
-        const handles = [];
         try {
             const menus = [];
             let appItems = [];
             if (appMenuPath) {
                 const appModel = Gio.DBusMenuModel.get(Gio.DBus.session, busName, appMenuPath);
-                await loadMenuModel(appModel, handles);
+                await session.load(appModel);
+                if (session.closed)
+                    return null;
                 appItems = readGioMenuModel(appModel, byName);
             }
             if (menubarPath) {
                 const barModel = Gio.DBusMenuModel.get(Gio.DBus.session, busName, menubarPath);
-                await loadMenuModel(barModel, handles);
+                await session.load(barModel);
+                if (session.closed)
+                    return null;
                 const top = readGioMenuModel(barModel, byName);
                 for (const entry of top) {
                     if (entry.kind === 'submenu' && entry.items?.length > 0)
@@ -499,9 +559,6 @@ export async function fetchGtkWindowMenus(metaWindow, {includeGtkActions = true}
             }
         } catch {
             // Fall through to org.gtk.Actions
-        } finally {
-            for (const [model, id] of handles)
-                model.disconnect(id);
         }
     }
 
@@ -537,18 +594,19 @@ export function activateGtkAction(busName, objectPath, actionName, targetVariant
 }
 
 /**
- * Dispatches verified keyboard shortcuts natively on Wayland / XWayland via
+ * Dispatches keyboard shortcuts natively on Wayland / XWayland via
  * Clutter's built-in VirtualInputDevice keyboard (zero external binaries).
  */
 export class ShortcutDispatcher {
-    constructor() {
+    constructor(canDispatch) {
+        this._canDispatch = canDispatch;
         this._keyboard = null;
         this._pendingTimers = new Set();
     }
 
     _ensureKeyboard() {
         if (!this._keyboard) {
-            const seat = Clutter.get_default_backend().get_default_seat();
+            const seat = global.stage.context.get_backend().get_default_seat();
             this._keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
         }
         return this._keyboard;
@@ -557,35 +615,52 @@ export class ShortcutDispatcher {
     sendToWindow(metaWindow, keyNames = []) {
         if (!metaWindow || !Array.isArray(keyNames) || keyNames.length === 0)
             return;
-        const keyvals = keyNames
-            .map(name => Clutter.keyval_from_name(name))
-            .filter(kv => kv && kv !== Clutter.KEY_VoidSymbol);
-        if (keyvals.length === 0)
+        const keyvals = keyNames.map(name => Clutter[`KEY_${name}`]);
+        if (!this._canDispatch(metaWindow) ||
+            keyvals.some(kv => !Number.isInteger(kv) || kv <= 0 || kv === Clutter.KEY_VoidSymbol))
             return;
 
-        metaWindow.activate(global.get_current_time());
-
-        const tid = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
+        // Let the seat announce a newly created device and the Shell release
+        // its menu grab before checking focus again. Never replay a chord.
+        let kb;
+        try {
+            kb = this._ensureKeyboard();
+        } catch (e) {
+            console.warn('Traffic lights: keyboard input unavailable', e);
+            return;
+        }
+        const tid = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
             this._pendingTimers.delete(tid);
+            if (!this._canDispatch(metaWindow) || global.stage.get_key_focus())
+                return GLib.SOURCE_REMOVE;
             try {
-                const kb = this._ensureKeyboard();
                 const nowUs = GLib.get_monotonic_time();
-                for (const kv of keyvals)
-                    kb.notify_keyval(nowUs, kv, Clutter.KeyState.PRESSED);
-                for (let i = keyvals.length - 1; i >= 0; i--)
-                    kb.notify_keyval(nowUs + 15000, keyvals[i], Clutter.KeyState.RELEASED);
-            } catch {
-                // Ignore if virtual input is unavailable in headless mode
+                const pressed = [];
+                try {
+                    for (const kv of keyvals) {
+                        kb.notify_keyval(nowUs, kv, Clutter.KeyState.PRESSED);
+                        pressed.push(kv);
+                    }
+                } finally {
+                    for (const kv of pressed.reverse())
+                        kb.notify_keyval(GLib.get_monotonic_time(), kv, Clutter.KeyState.RELEASED);
+                }
+            } catch (e) {
+                console.warn('Traffic lights: keyboard input unavailable', e);
             }
             return GLib.SOURCE_REMOVE;
         });
         this._pendingTimers.add(tid);
     }
 
-    destroy() {
+    cancel() {
         for (const tid of this._pendingTimers)
             GLib.source_remove(tid);
         this._pendingTimers.clear();
+    }
+
+    destroy() {
+        this.cancel();
         this._keyboard = null;
     }
 }

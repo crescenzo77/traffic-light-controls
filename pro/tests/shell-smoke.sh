@@ -4,20 +4,22 @@
 # Full end-to-end test in a real headless GNOME Shell (Wayland) using a
 # throwaway home directory. Verifies:
 #   - Extension activates cleanly from the packed zip
-#   - GTK 4, GTK 3, Flatpak overrides and Firefox userChrome.css + user.js sync
+#   - GTK 4, GTK 3, Flatpak overrides and Firefox userChrome.css sync
 #   - Live Wayland non-GTK window gets a compositor overlay, appears in
 #     detected-windows as overlaid, and survives live settings/rule edits
 #   - Disable tears down overlays, restores button-layout, deletes created files,
 #     and leaves pre-existing user files byte-identical
 #   - Zero JS errors or warnings in GNOME Shell logs
-# shellcheck disable=SC2016,SC2034
+# shellcheck disable=SC2016,SC2034,SC2329
 set -eu
 
 if [ "${1:-}" != --inner ]; then
     here=$(cd "$(dirname "$0")/.." && pwd)
     work=$(mktemp -d "${TMPDIR:-/tmp}/tlc-pro-shell-XXXXXX")
     run=$(mktemp -d "${TLC_RUN_PARENT:-/tmp}/tlcp-XXXXXX")
-    trap 'fusermount3 -u "$run/doc" 2>/dev/null || fusermount -u "$run/doc" 2>/dev/null || true; rm -rf "$work" "$run" 2>/dev/null || true' EXIT
+    # shellcheck source=scripts/cleanup.sh
+    . "$here/scripts/cleanup.sh"
+    trap 'cleanup_test_dir "$run" "$work" || exit 1' EXIT
 
     export HOME="$work/home"
     export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
@@ -32,8 +34,7 @@ if [ "${1:-}" != --inner ]; then
 
     uuid=$(sed -n 's/.*"uuid": *"\([^"]*\)".*/\1/p' "$here/src/metadata.json")
     dest="$XDG_DATA_HOME/gnome-shell/extensions/$uuid"
-    gnome-extensions pack "$here/src" --extra-source=lib --extra-source=stylesheet.css \
-        --out-dir="$work" --force >/dev/null
+    TLC_BUILD_DIR="$work" sh "$here/scripts/build.sh" >/dev/null
     mkdir -p "$dest"
     unzip -q "$work/$uuid.shell-extension.zip" -d "$dest"
     glib-compile-schemas "$dest/schemas"
@@ -83,7 +84,7 @@ gsettings set org.gnome.shell disable-user-extensions false
 gsettings set org.gnome.shell enabled-extensions "['$TLC_UUID']"
 gsettings set org.gnome.shell welcome-dialog-last-shown-version '999'
 
-gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x800 \
+gnome-shell --headless --wayland --no-x11 --unsafe-mode --virtual-monitor 1920x1080 --virtual-monitor 1920x1200 \
     >"$TLC_WORK/shell.log" 2>&1 &
 shell=$!
 
@@ -96,18 +97,33 @@ if ! wait_for "gnome-extensions info '$TLC_UUID' 2>/dev/null | grep -q 'State: A
 fi
 echo "ok - shell: Pro extension is ACTIVE in $(gnome-shell --version)"
 
+# Only on the throwaway Shell's private session bus and virtual outputs.
+if command -v gdctl >/dev/null; then
+    check 'gdctl set -l logical -L -M Meta-0 --primary --scale 1.33333333 -L -M Meta-1 --scale 1 --left-of Meta-0' \
+        "virtual primary at 133% and external display at 100%"
+else
+    echo "gdctl unavailable, testing two 100% virtual displays"
+fi
+
+check 'wait_for "[ -f \"$gtk4\" ]" && [ "$(extget apply-flatpak)" = false ] && [ "$(extget apply-firefox)" = false ] && [ ! -e "$ff_css" ] && cmp -s "$fp" "$TLC_WORK/original-flatpak.global"' "Firefox and Flatpak start off"
+ext set org.gnome.shell.extensions.traffic-light-controls-pro apply-firefox true
+ext set org.gnome.shell.extensions.traffic-light-controls-pro apply-flatpak true
 wait_for '[ -f "$gtk4" ] && [ -f "$ff_css" ] && grep -q "xdg-config/gtk-4.0:ro" "$fp"' || true
 check '[ "$(layout)" = "close,minimize,maximize:" ]' "button layout set ($(layout))"
 check 'grep -q "windowcontrols > button.close > image" "$gtk4"' "GTK 4 block written"
 check 'grep -q "label.mine" "$gtk3" && grep -q "titlebutton.close" "$gtk3"' "GTK 3 block appended, user CSS kept"
 check 'grep -q "MY_VAR=1" "$fp" && grep -q "xdg-config/gtk-4.0:ro" "$fp" && grep -q "xdg-config/gtk-3.0:ro" "$fp"' "Flatpak override added while keeping user config"
-check 'grep -q "titlebar-close" "$ff_css" && grep -q "legacyUserProfileCustomizations" "$ff_js"' "Firefox userChrome.css and user.js written"
+check 'grep -q "titlebar-close" "$ff_css" && [ ! -e "$ff_js" ]' "Firefox CSS written without changing user.js"
 check 'wait_for "gdbus call --session --dest com.canonical.AppMenu.Registrar --object-path /com/canonical/AppMenu/Registrar --method com.canonical.AppMenu.Registrar.GetMenus >/dev/null 2>&1"' \
     "com.canonical.AppMenu.Registrar exported on session bus"
 
 # Launch a real Wayland window without gtk_application_id (simulating Chrome/Electron/Qt)
 # and verify OverlayManager detects and overlays it cleanly!
-wl=$(ls "$XDG_RUNTIME_DIR"/wayland-* 2>/dev/null | head -n1 || true)
+wl=
+for sock in "$XDG_RUNTIME_DIR"/wayland-*; do
+    [ -S "$sock" ] && { wl=$sock; break; }
+done
+check '[ -n "$wl" ]' "Wayland test socket available"
 if [ -n "$wl" ]; then
     wl_base=$(basename "$wl")
     WAYLAND_DISPLAY="$wl_base" gjs -c '
@@ -117,16 +133,33 @@ if [ -n "$wl" ]; then
         const css = new Gtk.CssProvider();
         css.load_from_string("window { background-color: #243447; }");
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_USER);
-        const w = new Gtk.Window({title: "PRO_OVERLAY_CLIENT", default_width: 640, default_height: 420});
+        const w = new Gtk.Window({decorated: false, title: "PRO_OVERLAY_CLIENT", default_width: 640, default_height: 420});
         w.present();
         const loop = new GLib.MainLoop(null, false);
-        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 4500, () => { loop.quit(); return GLib.SOURCE_REMOVE; });
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 60000, () => { loop.quit(); return GLib.SOURCE_REMOVE; });
         loop.run();
     ' >/dev/null 2>&1 &
     client=$!
 
     check 'wait_for "extget detected-windows | grep -q \"\\\"overlaid\\\":true\""' \
         "compositor overlay attached to live Wayland non-GTK window"
+
+    check '! extget detected-windows | grep -q PRO_OVERLAY_CLIENT' "picker never stores window titles"
+    overlay() {
+        gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+            --method org.gnome.Shell.Eval "const o=Main.extensionManager.lookup(\"$TLC_UUID\").stateObj._overlayManager; const w=global.display.focus_window; const e=o._entries.get(w); $1"
+    }
+    overlay 'Main.overview.hide()' >/dev/null
+    sample_ok() {
+        overlay 'const c=e.overlay._sampledFocused; e.overlay.actor.visible && c?.r===36 && c.g===52 && c.b===71' | grep -q "true, 'true'"
+    }
+    check 'wait_for sample_ok' "primary samples the client through the transparent tray"
+    overlay 'w.move_to_monitor(1)' >/dev/null
+    check 'wait_for "overlay \"w.get_monitor() === 1 && e.overlay.actor.x === w.get_frame_rect().x + e.profile.offsetX\" | grep -q \"true, .true\""' "overlay follows the window onto monitor 1"
+    check 'wait_for sample_ok' "moving to another monitor refreshes the sampled RGB"
+    overlay 'e.overlay._openContextMenu()' >/dev/null
+    overlay 'e.overlay._menu.close()' >/dev/null
+    check 'wait_for "overlay \"e.overlay._menu === null\" | grep -q \"true, .true\""' "context menu cleaned after close"
 
     # Live per-app rule update + compact menu toggle while window is open.
     ext set org.gnome.shell.extensions.traffic-light-controls-pro overlay-app-rules '{"gjs":{"corner":"right","maskMode":"pill","eraseOpposite":true}}'
@@ -148,15 +181,41 @@ check 'wait_for "grep -q \"#AA0000\" \"$gtk4\" && grep -q \"#AA0000\" \"$ff_css\
 # Disable and verify complete clean teardown & restoration.
 gnome-extensions disable "$TLC_UUID"
 wait_for '[ ! -f "$gtk4" ] && [ ! -f "$ff_css" ] && ! grep -q "xdg-config/gtk-4.0:ro" "$fp"' || true
+check '[ "$(extget detected-windows)" = "[]" ]' "picker cleared on disable"
 check '[ "$(layout)" = "appmenu:close" ]' "button layout restored ($(layout))"
 check '[ ! -e "$gtk4" ]' "created gtk-4.0/gtk.css removed"
 check 'cmp -s "$gtk3" "$TLC_WORK/original-gtk3.css"' "gtk-3.0/gtk.css restored byte-identical"
 check 'cmp -s "$fp" "$TLC_WORK/original-flatpak.global"' "Flatpak global override restored byte-identical"
-check '[ ! -e "$ff_css" ] && [ ! -e "$ff_js" ]' "created Firefox userChrome.css and user.js removed"
+check '[ ! -e "$ff_css" ] && [ ! -e "$ff_js" ]' "Firefox CSS removed, user.js still absent"
 check 'wait_for "! gdbus call --session --dest com.canonical.AppMenu.Registrar --object-path /com/canonical/AppMenu/Registrar --method com.canonical.AppMenu.Registrar.GetMenus >/dev/null 2>&1"' \
     "com.canonical.AppMenu.Registrar cleanly released on disable"
 
-errors=$(grep -iE "traffic-light|JS ERROR|JS WARNING|CRITICAL" "$TLC_WORK/shell.log" | grep -vE "Failed to acquire|PipeWire|portal" || true)
+# Reproduce a failed GTK 4 cleanup and prove a subsequent cycle recovers.
+gsettings reset org.gnome.desktop.wm.preferences button-layout
+gnome-extensions enable "$TLC_UUID"
+wait_for 'grep -qs traffic-light-controls "$gtk4" && grep -qs traffic-light-controls "$gtk3"' || exit 1
+wait_for '[ -f "$ff_css" ] && grep -q "xdg-config/gtk-4.0:ro" "$fp"' || exit 1
+mv "$gtk4" "$TLC_WORK/saved.css"
+mkdir "$gtk4"
+gnome-extensions disable "$TLC_UUID"
+check 'wait_for "cmp -s \"$gtk3\" \"$TLC_WORK/original-gtk3.css\""' "GTK 3 cleanup survives an unsafe GTK 4 file"
+check 'extget created-css-files | grep -q gtk-4.0' "keep failed cleanup ownership for retry"
+check 'wait_for "[ ! -e \"$ff_css\" ] && cmp -s \"$fp\" \"$TLC_WORK/original-flatpak.global\""' "Firefox and Flatpak cleanup also finish"
+rmdir "$gtk4"
+mv "$TLC_WORK/saved.css" "$gtk4"
+gnome-extensions enable "$TLC_UUID"
+wait_for 'grep -qs traffic-light-controls "$gtk3"' || exit 1
+gnome-extensions disable "$TLC_UUID"
+cleanup_done() {
+    [ ! -e "$gtk4" ] && cmp -s "$gtk3" "$TLC_WORK/original-gtk3.css" &&
+        ! extget created-css-files | grep -q gtk-4.0
+}
+check 'wait_for cleanup_done' "retry removes managed CSS and releases ownership"
+default_layout=$(gjs -c 'const s=new imports.gi.Gio.Settings({schema_id:"org.gnome.desktop.wm.preferences"}); print(s.get_user_value("button-layout")===null)')
+check '[ "$default_layout" = true ]' "a default layout stays unset"
+check 'grep -Fq "skipped-nonregular at $gtk4" "$TLC_WORK/shell.log"' "unsafe GTK 4 file reported"
+
+errors=$(grep -iE "traffic-light|JS ERROR|JS WARNING|CRITICAL" "$TLC_WORK/shell.log" | grep -vE "Failed to acquire|PipeWire|portal" | grep -Fv "skipped-nonregular at $gtk4" || true)
 check '[ -z "$errors" ]' "no extension errors or warnings in the shell log"
 [ -n "$errors" ] && printf '%s\n' "$errors" | head -30
 

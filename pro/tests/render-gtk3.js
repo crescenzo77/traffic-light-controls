@@ -94,8 +94,12 @@ function titleButtons(widget, found = {}) {
         if (ctx.has_class('titlebutton') && ctx.has_class(kind))
             found[kind] = widget;
     }
-    if (widget instanceof Gtk.Container)
-        widget.forall(child => titleButtons(child, found));
+    if (widget instanceof Gtk.Container) {
+        const children = [];
+        widget.forall(child => children.push(child));
+        for (const child of children)
+            titleButtons(child, found);
+    }
     return found;
 }
 
@@ -152,6 +156,10 @@ function main() {
         check(glyph(active, kind) === 0, `${kind} symbol hidden without hover`);
     }
 
+    buttons.close.set_state_flags(Gtk.StateFlags.FOCUSED, false);
+    pump(400);
+    check(glyph(capture(win, 'focus'), 'close') > 0.015, 'symbol visible on keyboard focus');
+    buttons.close.unset_state_flags(Gtk.StateFlags.FOCUSED);
     for (const kind of Object.keys(colors))
         buttons[kind].set_state_flags(Gtk.StateFlags.PRELIGHT, false);
     pump(400);

@@ -3,7 +3,7 @@
 // Pure menu helpers:
 //   - Responsive top-panel width planner (guarantees zero panel displacement)
 //   - Real GTK GAction categorizer (maps org.gtk.Actions into clean menus)
-//   - Verified, clearly labeled shortcut profiles for apps without D-Bus menus
+//   - Built-in, clearly labeled shortcut profiles for apps without D-Bus menus
 //
 // Pure JS (no GI imports) so every rule can be unit tested directly.
 
@@ -76,9 +76,7 @@ export function stripMnemonic(label) {
     if (typeof label !== 'string')
         return '';
     return label
-        .replace(/__/g, '\u0000')
-        .replace(/_/g, '')
-        .replace(/\u0000/g, '_')
+        .replace(/__|_/g, match => match === '__' ? '_' : '')
         .trim();
 }
 
@@ -509,19 +507,19 @@ const CHAT_PROFILE = Object.freeze({
 });
 
 const PROFILE_MATCHERS = [
-    [/chrome|chromium|brave|edge|vivaldi/, CHROMIUM_PROFILE],
-    [/firefox|librewolf|floorp|waterfox|zen/, FIREFOX_PROFILE],
-    [/t3code|t3-code/, T3CODE_PROFILE],
-    [/chatgpt|codex/, CHATGPT_PROFILE],
+    [/(^|\.)(google-chrome(-stable|-beta|-unstable)?|chrome|chromium(-browser)?|brave(-browser)?|microsoft-edge(-stable)?|vivaldi(-stable)?)$/, CHROMIUM_PROFILE],
+    [/(^|\.)(firefox(-esr|-bin)?|librewolf|floorp|waterfox|zen)$/, FIREFOX_PROFILE],
+    [/(^|\.)(t3code|t3-code)$/, T3CODE_PROFILE],
+    [/(^|\.)(chatgpt|codex)$/, CHATGPT_PROFILE],
     [/(^|\.)(code|cursor|antigravity|codium|zed)$/, VSCODE_PROFILE],
-    [/ptyxis|gnome-terminal|kgx|console|alacritty|kitty|ghostty|wezterm|tilix/, TERMINAL_PROFILE],
-    [/nautilus|files$/, FILES_PROFILE],
-    [/discord|element|riot|slack|telegram|todoist/, CHAT_PROFILE],
+    [/(^|\.)(ptyxis|gnome-terminal(-server)?|kgx|console|alacritty|kitty|ghostty|wezterm|tilix)$/, TERMINAL_PROFILE],
+    [/(^|\.)(nautilus|files)$/, FILES_PROFILE],
+    [/(^|\.)(discord|element|riot|slack|telegram(-desktop)?|todoist)$/, CHAT_PROFILE],
 ];
 
 /**
- * Looks up a verified shortcut profile for a window's app identifiers.
- * Returns null for unrecognized apps so we never show unverified guesses.
+ * Looks up a built-in shortcut profile for a window's app identifiers.
+ * Returns null for unrecognized apps so we never show guesses.
  *
  * @param {string[]} candidates wmClass, wmClassInstance, gtkApplicationId, sandboxedAppId
  * @returns {object|null}

@@ -22,7 +22,7 @@ import {
     planPanelBarLayout,
     stripMnemonic,
 } from '../src/lib/menuProfiles.js';
-import {buildFirefoxCss, buildFirefoxUserJs, parseFirefoxProfilesIni} from '../src/lib/firefox.js';
+import {buildFirefoxCss, parseFirefoxProfilesIni} from '../src/lib/firefox.js';
 import {
     INACTIVE_OPACITY,
     activeMonitorIndex,
@@ -106,6 +106,27 @@ test('upsertBlock and removeBlock preserve user content and detect malformed blo
     assertEqual(check.text, broken);
 });
 
+test('rejects nested, orphan and inline markers without changing any bytes', () => {
+    for (const text of [
+        `${BLOCK_BEGIN}\nuser {}\n${BLOCK_BEGIN}\ncss\n${BLOCK_END}\n`,
+        `mine\n${BLOCK_END}\n`,
+        `${BLOCK_BEGIN}\n${BLOCK_END.slice(0, -4)}\nuser {}\n${BLOCK_END}\n`,
+        `${BLOCK_BEGIN}\nuser {}\n${BLOCK_BEGIN.slice(0, -4)}\n${BLOCK_END}\n`,
+        `label {}${BLOCK_BEGIN}\n${BLOCK_END}`,
+    ]) {
+        assertEqual(removeBlock(text), {text, found: false, malformed: true});
+        assertEqual(upsertBlock(text, 'new'), {text, malformed: true});
+    }
+    for (const original of ['mine', 'mine\r\n', ' ', 'mine\n\n'])
+        assertEqual(removeBlock(upsertBlock(original, 'style').text).text, original);
+});
+
+test('matching an externally changed value relinquishes layout ownership', () => {
+    const state = {valid: true, saved: 'appmenu:close', applied: 'close:'};
+    const next = planApply({current: ':close', desired: ':close', state});
+    assertEqual(planRestore({current: ':close', state: next.state}).write, null);
+});
+
 // --- Layout helpers ---
 test('layout validation, side detection, button order and save/restore', () => {
     assert(isValidLayout('close,minimize,maximize:'));
@@ -155,6 +176,19 @@ test('Flatpak override creates from empty and cleans up to empty', () => {
     assertEqual(removed.text, '');
 });
 
+test('Flatpak round trips whitespace, comments, empty keys, missing delimiters and CRLF', () => {
+    for (const initial of ['  \n# user\n[Environment]\nFOO=b', '[Context]', '[Context]\n',
+        '[Context]\nfilesystems=\n', '[Context]\r\n  filesystems =home;other\r\n\r\n',
+        '# mine\n[Context]\nfoo=bar\n[Other]\nend=1', '[Context]\nfilesystems=home']) {
+        const {text, added} = addFlatpakFilesystems(initial, [FLATPAK_GTK4_TOKEN, FLATPAK_GTK3_TOKEN]);
+        const partial = removeFlatpakFilesystems(text, [added[0]]);
+        assertEqual(removeFlatpakFilesystems(partial.text, [added[1]]).text, initial);
+    }
+    const {text, added} = addFlatpakFilesystems('', [FLATPAK_GTK4_TOKEN]);
+    const saved = text.replace('filesystems=', 'filesystems=other;');
+    assertEqual(removeFlatpakFilesystems(saved, added).text, '[Context]\nfilesystems=other;\n');
+});
+
 test('Flatpak override respects explicit negation !xdg-config/gtk-4.0', () => {
     const initial = '[Context]\nfilesystems=!xdg-config/gtk-4.0;\n';
     const added = addFlatpakFilesystems(initial, [FLATPAK_GTK4_TOKEN]);
@@ -163,12 +197,12 @@ test('Flatpak override respects explicit negation !xdg-config/gtk-4.0', () => {
 });
 
 // --- Firefox adapter ---
-test('Firefox userChrome.css, user.js and profiles.ini parser', () => {
+test('Firefox userChrome.css and profiles.ini parser', () => {
     const css = buildFirefoxCss({diameter: 14, spacing: 8, closeColor: '#AA1122'});
     assert(css.includes('.titlebar-buttonbox .titlebar-close'));
     assert(css.includes('#AA1122'));
     assert(css.includes(':-moz-window-inactive'));
-    assert(buildFirefoxUserJs().includes('toolkit.legacyUserProfileCustomizations.stylesheets'));
+
 
     const ini = `[General]
 StartWithLastProfile=1
@@ -222,7 +256,7 @@ test('app rules parser sanitizes fields and ignores corrupt JSON', () => {
 
 // --- Window classifier & geometry ---
 test('window classifier skips native GTK and X11 SSD, overlays Chrome/T3 Code/Codex/Qt', () => {
-    const baseAdapters = {applyGtk4: true, applyGtk3: true, applyFlatpak: true, applyFirefox: true, firefoxApplied: true};
+    const baseAdapters = {applyGtk4: true, applyGtk3: true, applyFlatpak: true, applyFirefox: true, firefoxApplied: ['native']};
     const baseCfg = {
         overlayEnabled: true,
         overlayMode: 'auto',
@@ -249,6 +283,12 @@ test('window classifier skips native GTK and X11 SSD, overlays Chrome/T3 Code/Co
     assert(chromeRes.overlay);
     assertEqual(chromeRes.profile.corner, 'left');
     assertEqual(chromeRes.profile.presetKey, 'google-chrome');
+    const config = {...baseCfg, appRules: {'google-chrome': {offsetY: 19}}};
+    assertEqual(resolveWindowOverlay(chrome, config).profile.maximizedOffsetY, 19);
+    const firefox = {...chrome, wmClass: 'firefox'};
+    assertEqual(classifyWindow(firefox, baseAdapters), 'firefox-native');
+    assertEqual(classifyWindow({...firefox, gtkApplicationId: 'org.mozilla.firefox', sandboxedAppId: 'org.mozilla.firefox'}, baseAdapters), 'custom-csd');
+    assertEqual(classifyWindow({...firefox, wmClass: 'librewolf'}, baseAdapters), 'custom-csd');
 
     const t3 = {wmClass: 't3code', gtkApplicationId: '', clientType: 'wayland', decorated: false, isNormal: true, width: 1200, height: 800};
     const t3Res = resolveWindowOverlay(t3, baseCfg);
@@ -370,6 +410,7 @@ test('findShortcutProfile resolves Chrome, T3 Code, Codex, VS Code, Ptyxis and r
     assertEqual(findShortcutProfile(['org.gnome.Ptyxis'])?.id, 'terminal');
     assertEqual(findShortcutProfile(['org.gnome.Nautilus'])?.id, 'files');
     assertEqual(findShortcutProfile(['some-unknown-app-xyz']), null);
+    assertEqual(findShortcutProfile(['org.gnome.Zenity']), null);
 });
 
 test('menu bar on every monitor: one extra bar per non-primary monitor', () => {

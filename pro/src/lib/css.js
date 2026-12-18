@@ -265,7 +265,7 @@ export function buildGtk3Css(raw) {
     ];
 
     if (hide)
-        out.push(rule(each(k => imgs(k, ':hover')), [`color: ${GLYPH}`]));
+        out.push(rule([...each(k => imgs(k, ':hover')), ...each(k => imgs(k, ':focus'))], [`color: ${GLYPH}`]));
 
     out.push(rule(each(k => imgs(k, ':backdrop')), [
         o.highContrast ? disc(inactive, 'alpha(@theme_unfocused_fg_color, 0.6)') : disc(inactive),
@@ -285,51 +285,66 @@ export function buildGtk3Css(raw) {
     return `${out.join('\n\n')}\n`;
 }
 
-/**
- * Removes every managed block from a text file.
- *
- * @param {string} text file contents
- * @param {{begin?: string, end?: string}} [markers] optional custom markers
- * @returns {{text: string, found: boolean, malformed: boolean}} result
- */
+// Older releases inserted a blank line after a trailing newline. Mark the
+// distinct case where the separator also supplied a missing final newline.
+const JOINED = '/* TLC: preceding line had no newline */';
+
 export function removeBlock(text, {begin = BLOCK_BEGIN, end = BLOCK_END} = {}) {
-    let rest = text;
+    const invalid = {text, found: false, malformed: true};
+    // Reject damaged marker lines with the same extension name. Standard
+    // and Pro must never mistake each other's blocks for their own.
+    const beginPrefix = begin.split(':')[0] + ':';
+    const endPrefix = end.slice(0, end.lastIndexOf(' <<<') + 1);
+    const chunks = [];
+    let cursor = 0;
+    let start = -1;
+    let joined = false;
     let found = false;
-    for (;;) {
-        const startIdx = rest.indexOf(begin);
-        if (startIdx < 0)
-            break;
-        const endIdx = rest.indexOf(end, startIdx);
-        if (endIdx < 0)
-            return {text, found, malformed: true};
-        let before = rest.slice(0, startIdx);
-        let after = rest.slice(endIdx + end.length);
-        if (after.startsWith('\n'))
-            after = after.slice(1);
-        if (before.endsWith('\n\n'))
-            before = before.slice(0, -1);
-        rest = before + after;
-        found = true;
+    let offset = 0;
+    for (const line of text.split('\n')) {
+        const value = line.endsWith('\r') ? line.slice(0, -1) : line;
+        if (value === begin) {
+            if (start >= 0)
+                return invalid;
+            start = offset;
+            joined = false;
+        } else if (value === end) {
+            if (start < 0)
+                return invalid;
+            let prefix = text.slice(cursor, start);
+            if (joined) {
+                if (!prefix.endsWith('\n'))
+                    return invalid;
+                prefix = prefix.slice(0, -1);
+            } else if (prefix.endsWith('\n\n')) {
+                prefix = prefix.slice(0, -1);
+            }
+            chunks.push(prefix);
+            cursor = offset + line.length + 1;
+            start = -1;
+            found = true;
+        } else if (value.includes(begin) || value.includes(end) ||
+            value.includes(beginPrefix) || (endPrefix && value.includes(endPrefix)) ||
+            (start >= 0 && /(?:>>>|<<<) traffic-light-controls\b/.test(value))) {
+            return invalid;
+        } else if (start >= 0 && value === JOINED) {
+            if (offset !== start + begin.length + 1)
+                return invalid;
+            joined = true;
+        }
+        offset += line.length + 1;
     }
-    return {text: rest, found, malformed: false};
+    if (start >= 0)
+        return invalid;
+    chunks.push(text.slice(cursor));
+    return {text: chunks.join(''), found, malformed: false};
 }
 
-/**
- * Appends or replaces the managed block, keeping all other content.
- *
- * @param {string} text file contents ('' when the file does not exist)
- * @param {string} body block contents
- * @param {{begin?: string, end?: string}} [markers] optional custom markers
- * @returns {{text: string, malformed: boolean}} new contents
- */
 export function upsertBlock(text, body, {begin = BLOCK_BEGIN, end = BLOCK_END} = {}) {
-    const stripped = removeBlock(text, {begin, end});
-    if (stripped.malformed)
-        return {text, malformed: true};
-    const base = stripped.text;
-    const block = `${begin}\n${body.trimEnd()}\n${end}\n`;
-    let sep = '';
-    if (base !== '')
-        sep = base.endsWith('\n') ? '\n' : '\n\n';
-    return {text: base + sep + block, malformed: false};
+    const {text: base, malformed, found} = removeBlock(text, {begin, end});
+    if (malformed)
+        return {text, malformed};
+    const join = base && !base.endsWith('\n') ? `${JOINED}\n` : '';
+    const block = `${begin}\n${join}${body.trimEnd()}\n${end}\n`;
+    return {text: base + (base ? '\n' : '') + block, malformed: false, found};
 }

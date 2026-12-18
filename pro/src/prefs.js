@@ -308,7 +308,8 @@ export default class TrafficLightControlsProPreferences extends ExtensionPrefere
                     : _('Not overlaid (%s)').replace('%s', item.reason);
                 const row = new Adw.ActionRow({
                     title: item.appKey,
-                    subtitle: item.title ? `${status} — ${item.title}` : status,
+                    subtitle: status,
+                    use_markup: false,
                 });
                 const tuneBtn = new Gtk.Button({
                     label: _('Tune'),
@@ -472,16 +473,19 @@ export default class TrafficLightControlsProPreferences extends ExtensionPrefere
         group.add(colorAction);
 
         const makeSpin = (field, label, fallback) => {
-            const [min, max] = RULE_LIMITS[field];
+            const [min, max] = RULE_LIMITS[field === 'maximizedOffsetY' ? 'offsetY' : field];
             const row = Adw.SpinRow.new_with_range(min, max, 1);
             row.set_title(label);
-            row.set_value(current[field] ?? preset[field] ?? fallback);
+            const custom = field === 'maximizedOffsetY' ? current.offsetY : undefined;
+            row.set_value(current[field] ?? custom ?? preset[field] ?? fallback);
             row.connect('notify::value', () => savePatch({[field]: Math.round(row.get_value())}));
             return row;
         };
 
         group.add(makeSpin('offsetX', _('Horizontal inset (px)'), settings.get_int('overlay-offset-x')));
         group.add(makeSpin('offsetY', _('Top inset (px)'), settings.get_int('overlay-offset-y')));
+        group.add(makeSpin('maximizedOffsetY', _('Maximized top inset (px)'),
+            current.offsetY ?? preset.offsetY ?? settings.get_int('overlay-offset-y')));
         group.add(makeSpin('coverWidth', _('Cover width (px)'), settings.get_int('overlay-cover-width')));
         group.add(makeSpin('coverHeight', _('Cover height (px)'), settings.get_int('overlay-cover-height')));
 
@@ -566,7 +570,7 @@ export default class TrafficLightControlsProPreferences extends ExtensionPrefere
             [
                 'appmenu-shortcut-profiles',
                 _('Labeled shortcut profiles for non-exporting apps'),
-                _('Provides verified File/Edit/View commands for Chrome, T3 Code, Codex, VS Code, Firefox, Discord and terminals'),
+                _('Provides shortcut-based File/Edit/View commands for Chrome, T3 Code, Codex, VS Code, Firefox, Discord and terminals'),
             ],
             [
                 'appmenu-show-window-menu',
@@ -621,7 +625,7 @@ export default class TrafficLightControlsProPreferences extends ExtensionPrefere
 
         const ffRow = new Adw.SwitchRow({
             title: _('Style Firefox natively (userChrome.css)'),
-            subtitle: _('Manages marked blocks in native, Flatpak and Snap Firefox profiles. Disable to use the compositor overlay instead.'),
+            subtitle: _('Writes userChrome.css in native, Flatpak and Snap profiles. In Firefox about:config, enable toolkit.legacyUserProfileCustomizations.stylesheets and restart Firefox. Restore its previous value manually when finished.'),
         });
         settings.bind('apply-firefox', ffRow, 'active', Gio.SettingsBindFlags.DEFAULT);
         nativeGroup.add(ffRow);

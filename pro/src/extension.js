@@ -7,7 +7,7 @@
 //   1. Native GTK 4 / libadwaita + GTK 3 managed blocks in gtk.css (covers
 //      GNOME apps and XWayland SSD frames via mutter-x11-frames).
 //   2. Optional read-only Flatpak override for xdg-config/gtk-{3.0,4.0}:ro.
-//   3. Optional native Firefox userChrome.css + user.js managed blocks.
+//   3. Optional native Firefox userChrome.css managed blocks.
 //   4. Z-ordered compositor overlay in global.window_group with live auto-sampled
 //      titlebar masking for Chrome, Electron (T3 Code, Codex, Discord, VS Code),
 //      Qt and other custom-CSD apps.
@@ -19,8 +19,8 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {AppMenuBar} from './lib/appMenuBar.js';
 import {buildGtk3Css, buildGtk4Css, normalizeOptions} from './lib/css.js';
-import {applyBlock, clearBlock, gtkCssPath} from './lib/cssFiles.js';
-import {applyFirefoxProfiles, clearFirefoxProfiles} from './lib/firefox.js';
+import {gtkCssPath, syncGtkFiles, tryEdit} from './lib/cssFiles.js';
+import {syncFirefox} from './lib/firefox.js';
 import {
     FLATPAK_GTK3_TOKEN,
     FLATPAK_GTK4_TOKEN,
@@ -69,7 +69,12 @@ function enqueue(job) {
     fileQueue = (fileQueue ?? Promise.resolve())
         .then(job)
         .catch(e => console.error(`${LOG_PREFIX} file sync failed`, e));
-    return fileQueue;
+    const pending = fileQueue;
+    pending.then(() => {
+        if (fileQueue === pending)
+            fileQueue = null;
+    });
+    return pending;
 }
 
 function optionalSettings(schemaId, key) {
@@ -80,83 +85,35 @@ function optionalSettings(schemaId, key) {
     return new Gio.Settings({schema_id: schemaId});
 }
 
-function reportStatus(path, status) {
-    if (status === 'skipped-symlink')
-        console.warn(`${LOG_PREFIX} ${path} is a symbolic link; left unchanged`);
-    else if (status === 'skipped-malformed')
-        console.warn(`${LOG_PREFIX} ${path} has an unterminated managed block; left unchanged`);
-}
-
-async function syncAllFiles(settings, plan, onFirefoxState) {
-    let created = settings.get_strv('created-css-files');
-
-    // 1. GTK 4 and GTK 3 gtk.css blocks.
-    for (const {path, css} of plan.gtk) {
-        if (css !== null) {
-            // eslint-disable-next-line no-await-in-loop
-            const res = await applyBlock(path, css);
-            reportStatus(path, res.status);
-            if (res.created && !created.includes(path))
-                created = [...created, path];
-        } else {
-            // eslint-disable-next-line no-await-in-loop
-            const res = await clearBlock(path, {deleteIfEmpty: created.includes(path)});
-            reportStatus(path, res.status);
-            if (res.deleted || res.status === 'absent')
-                created = created.filter(p => p !== path);
+async function syncAllFiles(settings, plan, active = () => true) {
+    await syncGtkFiles(settings, plan.gtk, active);
+    const path = flatpakOverridePath();
+    const previous = settings.get_strv('added-flatpak-overrides');
+    const created = settings.get_boolean('created-flatpak-override-file');
+    if (plan.flatpakTokens.length || previous.length) {
+        const result = await tryEdit(path, () => plan.flatpakTokens.length
+            ? syncFlatpakOverrides(path, plan.flatpakTokens, previous, active)
+            : clearFlatpakOverrides(path, previous, {deleteIfEmpty: created}, active));
+        if (result) {
+            settings.set_strv('added-flatpak-overrides', result.trackedTokens ?? []);
+            if (result.created || result.unowned || !result.trackedTokens?.length)
+                settings.set_boolean('created-flatpak-override-file', Boolean(result.created));
         }
     }
-
-    // 2. Flatpak global overrides.
-    const fpPath = flatpakOverridePath();
-    const prevFpTokens = settings.get_strv('added-flatpak-overrides');
-    const createdFp = settings.get_boolean('created-flatpak-override-file');
-    if (plan.flatpakTokens.length > 0) {
-        const res = await syncFlatpakOverrides(fpPath, plan.flatpakTokens, prevFpTokens);
-        reportStatus(fpPath, res.status);
-        settings.set_strv('added-flatpak-overrides', res.trackedTokens);
-        if (res.created)
-            settings.set_boolean('created-flatpak-override-file', true);
-    } else if (prevFpTokens.length > 0) {
-        const res = await clearFlatpakOverrides(fpPath, prevFpTokens, {deleteIfEmpty: createdFp});
-        reportStatus(fpPath, res.status);
-        settings.set_strv('added-flatpak-overrides', []);
-        if (res.deleted || res.status === 'absent')
-            settings.set_boolean('created-flatpak-override-file', false);
-    }
-
-    // 3. Firefox native userChrome.css + user.js profiles.
-    const prevFirefoxFiles = settings.get_strv('managed-firefox-files');
-    if (plan.applyFirefox && plan.options) {
-        const res = await applyFirefoxProfiles(plan.options, created);
-        created = res.createdFiles;
-        // Clear any previously managed files that are no longer discovered.
-        const stale = prevFirefoxFiles.filter(p => !res.managedFiles.includes(p));
-        if (stale.length > 0) {
-            const cleared = await clearFirefoxProfiles(stale, created);
-            created = cleared.createdFiles;
-        }
-        settings.set_strv('managed-firefox-files', res.managedFiles);
-        onFirefoxState?.(res.profileCount > 0);
-    } else if (prevFirefoxFiles.length > 0) {
-        const cleared = await clearFirefoxProfiles(prevFirefoxFiles, created);
-        created = cleared.createdFiles;
-        settings.set_strv('managed-firefox-files', []);
-        onFirefoxState?.(false);
-    } else {
-        onFirefoxState?.(false);
-    }
-
-    settings.set_strv('created-css-files', created);
+    if (!active())
+        return [];
+    return syncFirefox(settings, plan.applyFirefox ? plan.options : null, active);
 }
 
 export default class TrafficLightControlsProExtension extends Extension {
     enable() {
         this._settings = this.getSettings();
+        this._lifetime = {active: true};
         this._wmSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
         this._ifaceSettings = optionalSettings('org.gnome.desktop.interface', 'color-scheme');
         this._a11ySettings = optionalSettings('org.gnome.desktop.a11y.interface', 'high-contrast');
-        this._firefoxApplied = false;
+        this._firefoxApplied = [];
+        this._settings.reset('detected-windows');
         this._styleTimeoutId = 0;
 
         this._settings.connectObject('changed', (_settings, key) => {
@@ -210,6 +167,7 @@ export default class TrafficLightControlsProExtension extends Extension {
     // Runs in unlock-dialog session mode too so screen locks do not move
     // window buttons back and rewrite config files twice per lock.
     disable() {
+        this._lifetime.active = false;
         if (this._styleTimeoutId) {
             GLib.source_remove(this._styleTimeoutId);
             this._styleTimeoutId = 0;
@@ -232,7 +190,8 @@ export default class TrafficLightControlsProExtension extends Extension {
             applyFirefox: false,
             options: null,
         };
-        enqueue(() => syncAllFiles(settings, plan, null));
+        settings.reset('detected-windows');
+        enqueue(() => syncAllFiles(settings, plan));
 
         this._settings = null;
         this._wmSettings = null;
@@ -347,7 +306,14 @@ export default class TrafficLightControlsProExtension extends Extension {
             desired = DEFAULT_LAYOUT;
         }
         const current = this._wmSettings.get_string('button-layout');
-        const {write, state} = planApply({current, desired, state: this._layoutState()});
+        const previous = this._layoutState();
+        const {write, state} = planApply({current, desired, state: previous});
+        if (write !== null && !this._wmSettings.is_writable('button-layout'))
+            return;
+        if (write !== null && (!previous.valid || current !== previous.applied)) {
+            this._settings.set_boolean('saved-layout-was-default',
+                this._wmSettings.get_user_value('button-layout') === null);
+        }
         this._storeLayoutState(state);
         if (write !== null)
             this._wmSettings.set_string('button-layout', write);
@@ -356,8 +322,15 @@ export default class TrafficLightControlsProExtension extends Extension {
     _restoreButtonLayout() {
         const current = this._wmSettings.get_string('button-layout');
         const {write, state} = planRestore({current, state: this._layoutState()});
-        if (write !== null)
-            this._wmSettings.set_string('button-layout', write);
+        if (write !== null) {
+            if (!this._wmSettings.is_writable('button-layout'))
+                return;
+            if (this._settings.get_boolean('saved-layout-was-default'))
+                this._wmSettings.reset('button-layout');
+            else if (!this._wmSettings.set_string('button-layout', write))
+                return;
+        }
+        this._settings.reset('saved-layout-was-default');
         this._storeLayoutState(state);
     }
 
@@ -390,11 +363,13 @@ export default class TrafficLightControlsProExtension extends Extension {
             applyFirefox: s.get_boolean('apply-firefox'),
             options,
         };
-        enqueue(() => syncAllFiles(s, plan, applied => {
-            if (this._firefoxApplied !== applied) {
+        const lifetime = this._lifetime;
+        enqueue(async () => {
+            const applied = await syncAllFiles(s, plan, () => lifetime.active);
+            if (lifetime.active && this._firefoxApplied.join() !== applied.join()) {
                 this._firefoxApplied = applied;
                 this._overlayManager?.reconcileAll();
             }
-        }));
+        });
     }
 }

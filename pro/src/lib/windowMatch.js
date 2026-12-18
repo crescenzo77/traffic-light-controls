@@ -10,7 +10,7 @@ import {RULE_LIMITS, findBuiltinPreset, normalizeAppKey} from './presets.js';
 const MIN_WINDOW_WIDTH = 220;
 const MIN_WINDOW_HEIGHT = 120;
 
-const FIREFOX_RE = /(^|\.)(firefox|librewolf|floorp|waterfox|zen)(-esr|-bin)?$/;
+const FIREFOX_RE = /(^|\.)firefox(-esr|-bin)?$/;
 
 /**
  * Returns the primary lookup key for a window descriptor.
@@ -70,8 +70,14 @@ export function classifyWindow(win, adapters = {}) {
     const candidates = [win.wmClass, win.wmClassInstance, win.sandboxedAppId]
         .map(normalizeAppKey).filter(Boolean);
     const isFirefox = candidates.some(c => FIREFOX_RE.test(c));
-    if (isFirefox && adapters.applyFirefox && adapters.firefoxApplied)
-        return 'firefox-native';
+    const sandbox = normalizeAppKey(win.sandboxedAppId);
+    const install = sandbox === 'org.mozilla.firefox' ? 'flatpak'
+        : sandbox === 'firefox' || sandbox.startsWith('firefox_') ? 'snap'
+            : sandbox ? null : 'native';
+    if (isFirefox) {
+        return adapters.applyFirefox && adapters.firefoxApplied?.includes(install)
+            ? 'firefox-native' : 'custom-csd';
+    }
 
     // GTK / GApplication windows expose gtk_application_id.
     if (win.gtkApplicationId) {
@@ -108,8 +114,8 @@ export function resolveWindowOverlay(win, config = {}) {
     if (userMode === 'off')
         return {overlay: false, reason: 'rule-off', appKey, profile: null};
 
-    let shouldOverlay = false;
-    let reason = kind;
+    let shouldOverlay;
+    let reason;
 
     if (userMode === 'force') {
         shouldOverlay = true;
@@ -151,7 +157,7 @@ export function resolveWindowOverlay(win, config = {}) {
         rule.offsetY ?? preset.offsetY ?? config.defaultOffsetY ?? 4,
         RULE_LIMITS.offsetY, 4);
     const maximizedOffsetY = clampInt(
-        rule.maximizedOffsetY ?? preset.maximizedOffsetY ?? offsetY,
+        rule.maximizedOffsetY ?? rule.offsetY ?? preset.maximizedOffsetY ?? offsetY,
         RULE_LIMITS.offsetY, offsetY);
     const coverWidth = clampInt(
         rule.coverWidth ?? preset.coverWidth ?? config.defaultCoverWidth ?? 104,

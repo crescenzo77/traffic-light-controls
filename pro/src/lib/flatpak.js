@@ -4,10 +4,9 @@
 // Pure INI helpers can be unit-tested without Gio; async file helpers never
 // follow symlinks and remove only the tokens this extension added.
 
-import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {ensureParentDirs, inspectFile, readText, writeText} from './cssFiles.js';
+import {editFile} from './cssFiles.js';
 
 export const FLATPAK_GTK4_TOKEN = 'xdg-config/gtk-4.0:ro';
 export const FLATPAK_GTK3_TOKEN = 'xdg-config/gtk-3.0:ro';
@@ -24,214 +23,144 @@ function baseFilesystem(token) {
     return token.replace(/:(ro|rw|create)$/, '');
 }
 
-/**
- * Pure helper: inserts wanted filesystem tokens into the [Context] section's
- * `filesystems=` key without disturbing unrelated sections, comments, or
- * existing user grants. Skips any token whose base path is already granted
- * (including read-write) or explicitly negated (`!...`).
- *
- * @param {string} text current contents of overrides/global ('' if absent)
- * @param {string[]} wanted tokens to add, e.g. ['xdg-config/gtk-4.0:ro']
- * @returns {{text: string, added: string[]}}
- */
-export function addFlatpakFilesystems(text, wanted) {
-    const lines = text === '' ? [] : text.replace(/\r\n/g, '\n').split('\n');
-    while (lines.length > 0 && lines[lines.length - 1] === '')
-        lines.pop();
+// Preserve the exact text of unrelated lines, including CRLFs, blank lines
+// and a missing final newline. Tag only sections/keys that we insert.
+const EMPTY_KEY = '# traffic-light-controls-pro: pre-existing empty filesystems';
+const NEW_SECTION = '# traffic-light-controls-pro: added Context';
+const NEW_KEY = '# traffic-light-controls-pro: added filesystems';
+const JOINED_KEY = '# traffic-light-controls-pro: added filesystems after unterminated header';
 
-    let contextStart = -1;
-    let contextEnd = lines.length;
-    let fsLineIdx = -1;
-
+function context(text) {
+    const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+    let header = -1;
+    let key = -1;
+    let inContext = false;
     for (let i = 0; i < lines.length; i++) {
-        const trimmed = lines[i].trim();
-        if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
-            if (contextStart >= 0) {
-                contextEnd = i;
-                break;
+        const line = lines[i].trim();
+        if (line.startsWith('[') && line.endsWith(']')) {
+            inContext = line === '[Context]';
+            if (inContext) {
+                if (header >= 0)
+                    throw new Error('Ambiguous Flatpak Context sections');
+                header = i;
             }
-            if (trimmed === '[Context]')
-                contextStart = i;
-        } else if (contextStart >= 0 && /^filesystems\s*=/.test(trimmed)) {
-            fsLineIdx = i;
+        } else if (inContext && /^filesystems\s*=/.test(line)) {
+            if (key >= 0)
+                throw new Error('Ambiguous Flatpak filesystems keys');
+            key = i;
         }
     }
+    const raw = lines[key] ?? '';
+    const prefix = raw.slice(0, raw.indexOf('=') + 1);
+    const value = raw.slice(prefix.length).replace(/\r?\n$/, '');
+    const ending = raw.slice(prefix.length + value.length);
+    const eol = text.includes('\r\n') ? '\r\n' : '\n';
+    return {lines, header, key, prefix, value, ending, eol};
+}
 
-    const existing = fsLineIdx >= 0
-        ? splitTokens(lines[fsLineIdx].slice(lines[fsLineIdx].indexOf('=') + 1))
-        : [];
-
+export function addFlatpakFilesystems(text, wanted) {
+    const {lines, header, key, prefix, value, ending, eol} = context(text);
+    const existing = splitTokens(value).map(baseFilesystem);
     const added = [];
-    const nextTokens = [...existing];
     for (const token of wanted) {
         const base = baseFilesystem(token);
-        const alreadyPresent = nextTokens.some(t =>
-            t === token || baseFilesystem(t) === base || baseFilesystem(t) === `!${base}`);
-        if (!alreadyPresent) {
-            nextTokens.push(token);
+        if (!existing.includes(base) && !existing.includes(`!${base}`)) {
             added.push(token);
+            existing.push(base);
         }
     }
+    if (!added.length)
+        return {text, added};
 
-    if (added.length === 0)
-        return {text, added: []};
-
-    const newFsLine = `filesystems=${nextTokens.join(';')};`;
-    if (fsLineIdx >= 0) {
-        lines[fsLineIdx] = newFsLine;
-    } else if (contextStart >= 0) {
-        lines.splice(contextEnd, 0, newFsLine);
+    const tokens = `${added.join(';')};`;
+    if (key >= 0) {
+        // Prepend if appending would require changing the user's delimiters.
+        const next = value.endsWith(';') ? value + tokens : tokens + value;
+        lines[key] = prefix + next + ending;
+        if (!value)
+            lines.splice(key, 0, EMPTY_KEY + eol);
+    } else if (header >= 0) {
+        const joined = !lines[header].endsWith('\n');
+        const marker = joined ? eol + JOINED_KEY : NEW_KEY;
+        lines.splice(header + 1, 0, marker + eol, `filesystems=${tokens}${eol}`);
     } else {
-        if (lines.length > 0)
-            lines.push('');
-        lines.push('[Context]', newFsLine);
+        lines.unshift(NEW_SECTION + eol, '[Context]' + eol, `filesystems=${tokens}${eol}`);
     }
-
-    return {text: `${lines.join('\n')}\n`, added};
+    return {text: lines.join(''), added};
 }
 
-/**
- * Pure helper: removes only the specified tokens from [Context] filesystems=.
- * Drops empty filesystems= lines and empty [Context] sections.
- *
- * @param {string} text current file contents
- * @param {string[]} tokensToRemove tokens previously added by this extension
- * @returns {{text: string, removed: string[], empty: boolean}}
- */
 export function removeFlatpakFilesystems(text, tokensToRemove) {
-    if (!text || !tokensToRemove || tokensToRemove.length === 0)
-        return {text, removed: [], empty: text.trim() === ''};
+    const unchanged = {text, removed: [], empty: text === ''};
+    if (!text || !tokensToRemove?.length)
+        return unchanged;
+    const {lines, header, key, prefix, value, ending} = context(text);
+    if (key < 0)
+        return unchanged;
 
-    const removeSet = new Set(tokensToRemove);
-    const lines = text.replace(/\r\n/g, '\n').split('\n');
-    while (lines.length > 0 && lines[lines.length - 1] === '')
-        lines.pop();
-
-    let contextStart = -1;
-    let contextEnd = lines.length;
-    let fsLineIdx = -1;
-
-    for (let i = 0; i < lines.length; i++) {
-        const trimmed = lines[i].trim();
-        if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
-            if (contextStart >= 0) {
-                contextEnd = i;
-                break;
-            }
-            if (trimmed === '[Context]')
-                contextStart = i;
-        } else if (contextStart >= 0 && /^filesystems\s*=/.test(trimmed)) {
-            fsLineIdx = i;
-        }
-    }
-
-    if (fsLineIdx < 0)
-        return {text, removed: [], empty: text.trim() === ''};
-
-    const existing = splitTokens(lines[fsLineIdx].slice(lines[fsLineIdx].indexOf('=') + 1));
+    // Drop at most one occurrence per grant. Preserve other tokens exactly.
+    const pending = new Set(tokensToRemove);
     const removed = [];
-    const kept = [];
-    for (const t of existing) {
-        if (removeSet.has(t))
-            removed.push(t);
-        else
-            kept.push(t);
-    }
-
-    if (removed.length === 0)
-        return {text, removed: [], empty: text.trim() === ''};
-
-    if (kept.length > 0) {
-        lines[fsLineIdx] = `filesystems=${kept.join(';')};`;
-    } else {
-        lines.splice(fsLineIdx, 1);
-        contextEnd -= 1;
-        // Drop [Context] section if it no longer contains any keys or comments.
-        const sectionBody = lines.slice(contextStart + 1, contextEnd).filter(l => l.trim() !== '');
-        if (sectionBody.length === 0)
-            lines.splice(contextStart, contextEnd - contextStart);
-    }
-
-    // Trim trailing/leading blank lines.
-    while (lines.length > 0 && lines[lines.length - 1].trim() === '')
-        lines.pop();
-    while (lines.length > 0 && lines[0].trim() === '')
-        lines.shift();
-
-    const out = lines.length === 0 ? '' : `${lines.join('\n')}\n`;
-    return {text: out, removed, empty: out.trim() === ''};
-}
-
-/**
- * Applies Flatpak read-only CSS overrides.
- *
- * @param {string} path override file path
- * @param {string[]} wantedTokens desired tokens
- * @param {string[]} previouslyAdded tokens already tracked as ours
- * @returns {Promise<{status: string, created: boolean, trackedTokens: string[]}>}
- */
-export async function syncFlatpakOverrides(path, wantedTokens, previouslyAdded = []) {
-    const file = Gio.File.new_for_path(path);
-    const {exists, symlink} = await inspectFile(file);
-    if (symlink)
-        return {status: 'skipped-symlink', created: false, trackedTokens: previouslyAdded};
-
-    const before = exists ? await readText(file) : '';
-    const unwanted = previouslyAdded.filter(t => !wantedTokens.includes(t));
-    let working = before;
-    let tracked = [...previouslyAdded];
-
-    if (unwanted.length > 0) {
-        const stripped = removeFlatpakFilesystems(working, unwanted);
-        working = stripped.text;
-        tracked = tracked.filter(t => !unwanted.includes(t));
-    }
-
-    if (wantedTokens.length > 0) {
-        const addedRes = addFlatpakFilesystems(working, wantedTokens);
-        working = addedRes.text;
-        for (const t of addedRes.added) {
-            if (!tracked.includes(t))
-                tracked.push(t);
+    const kept = value.split(';').filter(token => {
+        if (!pending.delete(token.trim()))
+            return true;
+        removed.push(token.trim());
+        return false;
+    }).join(';');
+    if (!removed.length)
+        return unchanged;
+    const marker = lines[key - 1]?.trim();
+    const addedKey = marker === NEW_KEY || marker === JOINED_KEY;
+    const addedSection = lines[header - 1]?.trim() === NEW_SECTION;
+    const complete = pending.size === 0;
+    lines[key] = prefix + kept + ending;
+    if (!kept && marker === EMPTY_KEY) {
+        lines.splice(key - 1, 1);
+    } else if (!kept && (addedKey || addedSection)) {
+        lines.splice(key, 1);
+        if (addedKey) {
+            lines.splice(key - 1, 1);
+            if (marker === JOINED_KEY && header === lines.length - 1)
+                lines[header] = lines[header].replace(/\r?\n$/, '');
         }
+        if (addedSection) {
+            // Preserve comments and blank lines that predated the new
+            // section, as well as any keys the user has since added.
+            const next = lines.slice(header + 1).find(line => line.trim() && !line.trimStart().startsWith('#'));
+            if (!next || next.trimStart().startsWith('['))
+                lines.splice(header, 1);
+            lines.splice(header - 1, 1);
+        }
+    } else if (complete && kept && (addedKey || addedSection || marker === EMPTY_KEY) &&
+        !splitTokens(kept).some(t => t === FLATPAK_GTK3_TOKEN || t === FLATPAK_GTK4_TOKEN)) {
+        // A user added other grants while Pro was active.
+        lines.splice(addedSection ? header - 1 : key - 1, 1);
+    } else if (!kept && lines.length === 2 && header === 0 && key === 1 &&
+        lines[0] === '[Context]\n' && prefix === 'filesystems=' && ending === '\n') {
+        // Legacy releases created this exact two-line file without markers.
+        return {text: '', removed, empty: true};
     }
-
-    if (exists && working === before)
-        return {status: 'unchanged', created: false, trackedTokens: tracked};
-
-    if (!exists && working.trim() === '')
-        return {status: 'absent', created: false, trackedTokens: []};
-
-    if (!exists)
-        await ensureParentDirs(file);
-    await writeText(file, working);
-    return {status: 'written', created: !exists, trackedTokens: tracked};
+    const out = lines.join('');
+    return {text: out, removed, empty: out === ''};
 }
 
-/**
- * Removes only the tokens previously added by this extension.
- *
- * @param {string} path override file path
- * @param {string[]} previouslyAdded tokens we added
- * @param {{deleteIfEmpty: boolean}} options delete file only if we created it
- * @returns {Promise<{status: string, deleted: boolean}>}
- */
-export async function clearFlatpakOverrides(path, previouslyAdded, {deleteIfEmpty}) {
-    const file = Gio.File.new_for_path(path);
-    const {exists, symlink} = await inspectFile(file);
-    if (!exists)
-        return {status: 'absent', deleted: false};
-    if (symlink)
-        return {status: 'skipped-symlink', deleted: false};
+export function syncFlatpakOverrides(path, wanted, previous = [], active) {
+    return editFile(path, (before, exists) => {
+        const unwanted = previous.filter(t => !wanted.includes(t));
+        const kept = removeFlatpakFilesystems(before, unwanted);
+        const {text, added} = addFlatpakFilesystems(kept.text, wanted);
+        const trackedTokens = [...new Set([...previous.filter(t => wanted.includes(t)), ...added])];
+        if (text === before)
+            return {status: 'unchanged', created: false, trackedTokens};
+        return {status: 'written', text, created: !exists, unowned: exists && !before, trackedTokens};
+    }, active);
+}
 
-    const before = await readText(file);
-    const {text, removed, empty} = removeFlatpakFilesystems(before, previouslyAdded);
-    if (deleteIfEmpty && empty) {
-        await file.delete_async(GLib.PRIORITY_DEFAULT, null);
-        return {status: 'removed', deleted: true};
-    }
-    if (removed.length === 0)
-        return {status: 'absent', deleted: false};
-    await writeText(file, text);
-    return {status: 'removed', deleted: false};
+export function clearFlatpakOverrides(path, previous, {deleteIfEmpty}, active) {
+    return editFile(path, before => {
+        const {text, removed, empty} = removeFlatpakFilesystems(before, previous);
+        if (!removed.length)
+            return {status: 'absent', deleted: false};
+        const deleted = deleteIfEmpty && empty;
+        return {status: 'removed', text: deleted ? null : text, deleted};
+    }, active);
 }

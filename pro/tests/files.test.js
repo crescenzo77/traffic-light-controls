@@ -8,8 +8,9 @@ import {assert, assertDeepEqual, assertEqual, finish, testAsync} from './harness
 import {buildGtk4Css} from '../src/lib/css.js';
 import {applyBlock, clearBlock, gtkCssPath} from '../src/lib/cssFiles.js';
 import {
-    applyFirefoxProfiles,
-    clearFirefoxProfiles,
+    syncFirefox,
+    USER_JS_BEGIN,
+    USER_JS_END,
     discoverFirefoxProfiles,
 } from '../src/lib/firefox.js';
 import {
@@ -118,10 +119,44 @@ async function run() {
         assertEqual(readFile(fp2), orig);
     });
 
-    await testAsync('Firefox multi-profile discovery, userChrome.css + user.js apply and clean undo', async () => {
+    await testAsync('Firefox skips unsafe styles, retains failures and retries legacy cleanup', async () => {
+        const home = `${dir}/snap-home`;
+        const root = `${home}/snap/firefox/common/.mozilla/firefox`;
+        const profile = `${root}/test`;
+        const css = `${profile}/chrome/userChrome.css`;
+        const js = `${profile}/user.js`;
+        const pref = 'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);';
+        const broken = `${USER_JS_BEGIN}\nmy_setting();\n${USER_JS_BEGIN}\n${pref}\n${USER_JS_END}\n`;
+        writeFile(`${root}/profiles.ini`, '[Profile0]\nPath=test\n');
+        writeFile(js, broken);
+        writeFile(`${profile}/prefs.js`, pref);
+        writeFile(`${css}.user`, 'mine');
+        Gio.File.new_for_path(css).make_symbolic_link(`${css}.user`, null);
+        const saved = new Map([['managed-firefox-files', [js, css]]]);
+        const settings = {
+            get_strv: key => saved.get(key) ?? [],
+            set_strv: (key, values) => saved.set(key, values),
+        };
+        assertDeepEqual(await syncFirefox(settings, {}, undefined, home), []);
+        await syncFirefox(settings, null, undefined, home);
+        assertEqual(readFile(js), broken);
+        assertEqual(readFile(css), 'mine');
+        assertDeepEqual(saved.get('managed-firefox-files'), [js, css]);
+        GLib.unlink(css);
+        writeFile(js, `my_setting();\n\n${USER_JS_BEGIN}\n${pref}\n${USER_JS_END}\n`);
+        assertDeepEqual(await syncFirefox(settings, {}, undefined, home), ['snap']);
+        await syncFirefox(settings, null, undefined, home);
+        assertDeepEqual(saved.get('managed-firefox-files'), []);
+        assertEqual(readFile(js), 'my_setting();\n');
+        assertEqual(readFile(`${profile}/prefs.js`), pref);
+        assertEqual(readFile(`${css}.user`), 'mine');
+        assert(!exists(css));
+    });
+
+    await testAsync('Firefox multi-profile discovery, opt-in CSS and legacy cleanup', async () => {
         const fakeHome = GLib.build_filenamev([dir, 'ffhome']);
         const nativeRoot = GLib.build_filenamev([fakeHome, '.mozilla', 'firefox']);
-        const flatpakRoot = GLib.build_filenamev([fakeHome, '.var', 'app', 'org.mozilla.firefox', '.mozilla', 'firefox']);
+        const flatpakRoot = GLib.build_filenamev([fakeHome, '.var', 'app', 'org.mozilla.firefox', 'config', 'mozilla', 'firefox']);
 
         const prof1 = GLib.build_filenamev([nativeRoot, 'p1.default-release']);
         const prof2 = GLib.build_filenamev([flatpakRoot, 'p2.default-release']);
@@ -141,20 +176,29 @@ async function run() {
         const discovered = await discoverFirefoxProfiles(fakeHome);
         assertEqual(discovered.length, 2);
 
-        const applied = await applyFirefoxProfiles({diameter: 14, spacing: 8}, [], fakeHome);
-        assertEqual(applied.profileCount, 2);
-        assertEqual(applied.managedFiles.length, 4);
-        assert(readFile(GLib.build_filenamev([prof1, 'chrome', 'userChrome.css'])).includes('.titlebar-close'));
-        assert(readFile(GLib.build_filenamev([prof1, 'user.js'])).includes('toolkit.legacyUserProfileCustomizations.stylesheets'));
+        const saved = new Map();
+        const settings = {
+            get_strv: key => saved.get(key) ?? [],
+            set_strv: (key, values) => saved.set(key, values),
+        };
+        const js = `${prof1}/user.js`;
+        const pref = 'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);';
+        writeFile(js, `${USER_JS_BEGIN}\n${pref}\n${USER_JS_END}\n`);
+        settings.set_strv('managed-firefox-files', [js]);
+        settings.set_strv('created-css-files', [js]);
+        writeFile(`${prof2}/prefs.js`, pref);
+        const ready = await syncFirefox(settings, {}, undefined, fakeHome);
+        assertDeepEqual(ready, ['flatpak']);
+        assert(!exists(js));
+        assertEqual(settings.get_strv('managed-firefox-files').length, 2);
+        assert(readFile(`${prof1}/chrome/userChrome.css`).includes('.titlebar-close'));
         assert(readFile(p2Chrome).includes('my firefox tweak'));
         assert(readFile(p2Chrome).includes('.titlebar-close'));
-
-        // Clear restores prof2's userChrome.css and deletes files we created in prof1.
-        const cleared = await clearFirefoxProfiles(applied.managedFiles, applied.createdFiles);
-        assertEqual(cleared.createdFiles.length, 0);
-        assert(!exists(GLib.build_filenamev([prof1, 'chrome', 'userChrome.css'])));
-        assert(!exists(GLib.build_filenamev([prof1, 'user.js'])));
-        assert(!exists(GLib.build_filenamev([prof2, 'user.js'])));
+        await syncFirefox(settings, null, undefined, fakeHome);
+        assertEqual(settings.get_strv('created-css-files').length, 0);
+        assert(!exists(`${prof1}/chrome/userChrome.css`));
+        assert(!exists(`${prof2}/user.js`));
+        assertEqual(readFile(`${prof2}/prefs.js`), pref);
         assertEqual(readFile(p2Chrome), userChromeOrig);
     });
 }

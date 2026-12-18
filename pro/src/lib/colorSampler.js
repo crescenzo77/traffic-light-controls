@@ -105,41 +105,39 @@ function pickOnePixel(screenshot, x, y) {
  * Only reads points where Clutter picking confirms the stage pixel belongs to
  * `windowActor` (not another window and not our own overlay).
  *
- * @param {object} deps {Clutter, Shell}
+ * @param {object} deps Shell dependencies, transparent tray and validity guard
  * @param {object} windowActor Meta.WindowActor
  * @param {Array<{x: number, y: number}>} points stage coordinates to sample
  * @returns {Promise<{r: number, g: number, b: number}|null>}
  */
-export async function sampleWindowTitlebarColor({Clutter, Shell}, windowActor, points) {
+export async function sampleWindowTitlebarColor({Clutter, Shell, tray, valid}, windowActor, points) {
     if (!windowActor || !Array.isArray(points) || points.length === 0)
         return null;
 
     const stage = global.stage;
     const [stageW, stageH] = stage.get_size();
-    const validPoints = [];
-
-    for (const pt of points) {
-        if (pt.x < 0 || pt.y < 0 || pt.x >= stageW || pt.y >= stageH)
-            continue;
-        let picked = null;
-        try {
-            picked = stage.get_actor_at_pos(Clutter.PickMode.ALL, pt.x, pt.y);
-        } catch {
-            continue;
-        }
-        if (picked && (picked === windowActor || windowActor.contains(picked)))
-            validPoints.push(pt);
-    }
-
-    if (validPoints.length === 0)
-        return null;
-
-    const screenshot = new Shell.Screenshot();
     const samples = [];
-    for (const pt of validPoints) {
+    const screenshot = new Shell.Screenshot();
+    const ownsPoint = pt => {
+        try {
+            let picked = stage.get_actor_at_pos(Clutter.PickMode.ALL, pt.x, pt.y);
+            // The transparent message-tray container spans the primary display.
+            // Never look through actual notifications, menus or other windows.
+            if (picked && picked === tray && !picked.reactive)
+                picked = stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, pt.x, pt.y);
+            return picked && (picked === windowActor || windowActor.contains(picked));
+        } catch {
+            return false;
+        }
+    };
+    for (const pt of points) {
+        if (!valid())
+            return null;
+        if (pt.x < 0 || pt.y < 0 || pt.x >= stageW || pt.y >= stageH || !ownsPoint(pt))
+            continue;
         // eslint-disable-next-line no-await-in-loop
         const rgb = await pickOnePixel(screenshot, pt.x, pt.y);
-        if (rgb)
+        if (rgb && valid() && ownsPoint(pt))
             samples.push(rgb);
     }
     return selectMedoidColor(samples);

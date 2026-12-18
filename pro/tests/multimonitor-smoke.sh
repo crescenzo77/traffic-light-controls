@@ -19,7 +19,9 @@ if [ "${1:-}" != --inner ]; then
     here=$(cd "$(dirname "$0")/.." && pwd)
     work=$(mktemp -d "${TMPDIR:-/tmp}/tlc-pro-mm-XXXXXX")
     run=$(mktemp -d "${TLC_RUN_PARENT:-/tmp}/tlcm-XXXXXX")
-    trap 'fusermount3 -u "$run/doc" 2>/dev/null || fusermount -u "$run/doc" 2>/dev/null || true; rm -rf "$work" "$run" 2>/dev/null || true' EXIT
+    # shellcheck source=scripts/cleanup.sh
+    . "$here/scripts/cleanup.sh"
+    trap 'cleanup_test_dir "$run" "$work" || exit 1' EXIT
 
     export HOME="$work/home"
     export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
@@ -31,8 +33,7 @@ if [ "${1:-}" != --inner ]; then
 
     uuid=$(sed -n 's/.*"uuid": *"\([^"]*\)".*/\1/p' "$here/src/metadata.json")
     dest="$XDG_DATA_HOME/gnome-shell/extensions/$uuid"
-    gnome-extensions pack "$here/src" --extra-source=lib --extra-source=stylesheet.css \
-        --out-dir="$work" --force >/dev/null
+    TLC_BUILD_DIR="$work" sh "$here/scripts/build.sh" >/dev/null
     mkdir -p "$dest"
     unzip -q "$work/$uuid.shell-extension.zip" -d "$dest"
     glib-compile-schemas "$dest/schemas"
@@ -106,6 +107,7 @@ wl=
 for sock in "$XDG_RUNTIME_DIR"/wayland-*; do
     [ -S "$sock" ] && { wl=$sock; break; }
 done
+check '[ -n "$wl" ]' "Wayland test socket available"
 if [ -n "$wl" ]; then
     # A GTK app with an exported menu bar (org.gtk.Menus), whose submenus
     # only load once subscribed to.
@@ -120,7 +122,17 @@ if [ -n "$wl" ]; then
                 menu.append(`${title} item`, "app.noop");
                 bar.append_submenu(title, menu);
             }
-            app.add_action(new Gio.SimpleAction({name: "noop"}));
+            const toggle = Gio.SimpleAction.new_stateful("noop", null, new GLib.Variant("b", true));
+            app.add_action(toggle);
+            const update = new Gio.SimpleAction({name: "update"});
+            update.connect("activate", () => {
+                const menu = new Gio.Menu();
+                menu.append("Gamma item", "app.noop");
+                bar.append_submenu("Gamma", menu);
+                toggle.set_enabled(false);
+            });
+            app.add_action(update);
+            app.set_accels_for_action("app.update", ["<Control>t"]);
             app.set_menubar(bar);
         });
         app.connect("activate", () => {
@@ -140,14 +152,67 @@ if [ -n "$wl" ]; then
     check 'wait_for "[ \"\$(bar1opacity)\" -lt 255 ]"' "second monitor's bar is dimmed ($(bar1opacity))"
     check 'wait_for "menutitles | grep -q /Alpha/Beta/"' "the app's exported menu bar is shown ($(menutitles))"
 
+    # Use isolated instances in the private Shell to exercise actual Gio models.
+    probe() {
+        js "const a=Main.extensionManager.lookup(\"$TLC_UUID\").stateObj._appMenuBar; $1"
+    }
+    ambiguous=$(probe 'const r=new a._registrar.constructor(()=>{}); r._enabled=true;
+        r._entries.set(1,{pid:123,path:"/one"}); r._entries.set(2,{pid:123,path:"/two"});
+        r.findForWindow({get_pid:()=>123})===null &&
+        r.findForWindow({get_pid:()=>123,get_description:()=>"0x2"})?.path==="/two"')
+    check '[ "$ambiguous" = true ]' "ambiguous PID requires a matching window ID"
+    cancelled=$(probe 'const s=new a._session.constructor(()=>{}); s.load(new imports.gi.Gio.Menu());
+        const waiting=s._pending.size===1 && s._timer!==0; s.close();
+        waiting && s.cancellable.is_cancelled() && !s._pending.size && !s._models.size && !s._timer')
+    check '[ "$cancelled" = true ]' "cancellation releases a pending model, timeout and subscriptions"
+
+    bounded=$(probe 'const {Gio}=imports.gi; const s=new a._session.constructor(()=>{}); const root=new Gio.Menu();
+        for(let i=0;i<100;i++) root.append_submenu("Empty",new Gio.Menu());
+        global.tlcBound=s; s.load(root); true')
+    check '[ "$bounded" = true ] && [ "$(js "const s=global.tlcBound; const ok=s._models.size>1 && s._models.size<=80; s.close(); delete global.tlcBound; ok")" = true ]' "subscription count bounded across a wide menu"
+
     # An open menu stays open when the bars are laid out again, e.g. after the
     # clock changes width.
     # Menus are filled when clicked, so click the button as a user would.
+    check 'wait_for "[ \"\$(amb \"_views[1].entries[0].btn.has_allocation()\")\" = true ]"' "menu button allocated"
     amb '_views[1].entries[0].btn.emit("clicked", 1)' >/dev/null
     check '[ "$(amb "_views[1].entries[0].menu.isOpen")" = true ]' "clicking a menu in the second bar opens it"
     amb '_rebuildBar()' >/dev/null
     check '[ "$(amb "_views[1].entries[0].menu.isOpen")" = true ]' "an open menu survives a relayout"
-    amb '_views[1].entries[0].menu.close(false)' >/dev/null
+    amb '_closeOpenMenu()' >/dev/null
+
+    for idx in 1 3; do
+        amb "_views[1].entries[$idx].btn.emit(\"clicked\", 1)" >/dev/null
+        check '[ "$(amb "_views[1].entries[$idx].menu.isOpen")" = true ]' "checked section or Window menu opens ($idx)"
+        amb '_closeOpenMenu()' >/dev/null
+    done
+    amb '_shortcuts.sendToWindow({}, ["Control_L", "t"])' >/dev/null
+    check '[ "$(amb _shortcuts._pendingTimers.size)" = 0 ]' "reject a shortcut for an unfocused window"
+    amb '_shortcuts.sendToWindow(global.display.focus_window, ["Control_L", "NoSuchKey"])' >/dev/null
+    check '[ "$(amb _shortcuts._pendingTimers.size)" = 0 ]' "reject incomplete shortcut"
+    amb '_shortcuts.sendToWindow(global.display.focus_window, ["Control_L", "t"])' >/dev/null
+    check 'wait_for "menutitles | grep -q /Gamma/"' "Ctrl+T reaches the test app and its new menu appears without refocusing"
+    check '[ "$(amb "_activeModel.menus[0].items[0].enabled")" = false ]' "updated enabled state reaches the bar"
+    # Constrain the secondary strip to exactly two items plus overflow.
+    probe 'const v=a._views[1]; v._savedMeasure=v.measure;
+        v.measure=()=>a._estimateButtonWidth(a._activeModel.appName,true)+a._estimateButtonWidth("Alpha",false)+34;
+        a._rebuildBar()' >/dev/null
+    overflow_ready() {
+        [ "$(amb '_views[1].entries.length')" = 3 ] &&
+            [ "$(amb '_views[1].entries[2].btn.has_allocation()')" = true ]
+    }
+    check 'wait_for overflow_ready' "overflow button allocated"
+    amb '_views[1].entries[2].btn.emit("clicked", 1)' >/dev/null
+    check '[ "$(amb "_views[1].entries[2].menu.isOpen")" = true ]' "overflow menu opens with checked items and Window"
+    amb '_closeOpenMenu()' >/dev/null
+    probe 'const v=a._views[1]; v.measure=v._savedMeasure; delete v._savedMeasure; a._rebuildBar()' >/dev/null
+    ext set org.gnome.shell.extensions.traffic-light-controls-pro appmenu-compact-only true
+    check 'wait_for "[ \"\$(bar1menus)\" = 1 ]"' "compact layout has one button"
+    check 'wait_for "[ \"\$(amb \"_views[1].entries[0].btn.has_allocation()\")\" = true ]"' "menu button allocated"
+    amb '_views[1].entries[0].btn.emit("clicked", 1)' >/dev/null
+    check '[ "$(amb "_views[1].entries[0].menu.isOpen")" = true ]' "compact menu opens with checked items"
+    amb '_closeOpenMenu()' >/dev/null
+    ext set org.gnome.shell.extensions.traffic-light-controls-pro appmenu-compact-only false
 
     # Moving the focused window to the second monitor makes that bar the
     # bright one and dims the menus in GNOME's top bar.

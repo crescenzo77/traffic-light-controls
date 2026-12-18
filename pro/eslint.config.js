@@ -1,28 +1,37 @@
-// Development lint configuration; not packaged into the extension zip.
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Development only; not part of the packaged extension.
+
+import js from '@eslint/js';
+
+const gjsGlobals = {
+    ARGV: 'readonly',
+    console: 'readonly',
+    global: 'readonly',
+    imports: 'readonly',
+    log: 'readonly',
+    logError: 'readonly',
+    print: 'readonly',
+    printerr: 'readonly',
+    TextDecoder: 'readonly',
+    TextEncoder: 'readonly',
+};
+
 export default [
+    js.configs.recommended,
     {
         files: ['src/**/*.js', 'tests/**/*.js'],
         languageOptions: {
-            ecmaVersion: 2022,
+            ecmaVersion: 2024,
             sourceType: 'module',
-            globals: {
-                console: 'readonly',
-                global: 'readonly',
-                TextDecoder: 'readonly',
-                TextEncoder: 'readonly',
-            },
+            globals: gjsGlobals,
         },
         rules: {
-            'no-unused-vars': ['error', {argsIgnorePattern: '^_'}],
-            'no-undef': 'error',
-            'no-var': 'error',
+            'no-unused-vars': ['error', {argsIgnorePattern: '^_', varsIgnorePattern: '^_'}],
             'prefer-const': 'error',
-            'eqeqeq': 'error',
-            'no-eval': 'error',
-            'no-implied-eval': 'error',
+            'no-var': 'error',
+            eqeqeq: ['error', 'always'],
+            curly: ['error', 'multi-or-nest', 'consistent'],
             'no-await-in-loop': 'warn',
-            'no-console': 'off',
-            'semi': ['error', 'always'],
         },
     },
 ];

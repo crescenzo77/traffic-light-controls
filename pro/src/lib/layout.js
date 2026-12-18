@@ -76,7 +76,9 @@ export function buttonOrderForCorner(layout, corner = 'left') {
  */
 export function planApply({current, desired, state}) {
     if (current === desired) {
-        return {write: null, state: {...state, applied: state.valid ? desired : state.applied}};
+        if (state.valid && current !== state.applied)
+            return {write: null, state: {valid: false, saved: '', applied: ''}};
+        return {write: null, state};
     }
     const ours = state.valid && current === state.applied;
     return {
